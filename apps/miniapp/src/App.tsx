@@ -29,6 +29,7 @@ import {
   Eye,
   EyeOff,
   Heart,
+  Maximize2,
   X,
   Settings,
   Palette,
@@ -223,12 +224,12 @@ function MediaCard({
   ].find((v) => typeof v === 'string' && v.trim());
   return (
     <div className="media-row">
-      {image && photoUrl(image) ? (
+      {image && mediaUrlForDisplay(image) ? (
         <img
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
-          src={photoUrl(image)}
+          src={mediaUrlForDisplay(image)}
         />
       ) : (
         <Sparkles />
@@ -243,8 +244,8 @@ function MediaCard({
             .filter(Boolean)
             .join(' · ')}
         </small>
-        {item.previewUrl && photoUrl(item.previewUrl) && (
-          <Preview limit={30} src={photoUrl(item.previewUrl)} />
+        {item.previewUrl && mediaUrlForDisplay(item.previewUrl) && (
+          <Preview limit={30} src={mediaUrlForDisplay(item.previewUrl)} />
         )}
       </div>
       {action}
@@ -833,7 +834,8 @@ const kinds = {
   text: 'Сообщение',
 };
 function MessageContent({ m }: { m: Message }) {
-  const url = photoUrl(m.mediaUrl || m.fileUrl || '');
+  const path = m.mediaUrl || m.fileUrl || '';
+  const url = m.type === 'photo' ? resolvePhotoUrl(path, 'card') : mediaUrlForDisplay(path);
   const hasMedia = !!(m.mediaUrl || m.fileUrl) && !!url;
   return (
     <>
@@ -1234,7 +1236,17 @@ type StatusReply = {
   isBanned?: boolean;
   banReason?: string;
 };
-function photoUrl(path: string) {
+function resolvePhotoUrl(
+  url: string | null | undefined,
+  size: 'avatar' | 'card' | 'original' = 'card',
+): string {
+  if (!url) return '';
+  if (/^https?:\/\//i.test(url) || url.startsWith('/uploads')) return url;
+  const base = ((import.meta as any).env?.VITE_R2_PUBLIC_URL || 'https://pub-a443c03b95bb417585b496c56360fcdf.r2.dev').replace(/\/$/, '');
+  return `${base}/${url.replace(/^\/+/, '')}_${size}.webp`;
+}
+
+function mediaUrlForDisplay(path: string) {
   if (!path) return '';
   if (!path.includes('/') && !path.includes(':'))
     return '/uploads/' + encodeURIComponent(path);
@@ -1279,7 +1291,7 @@ function MyAvatar({
   policy: PhotoPolicy;
 }) {
   const first = profile.photos?.[0];
-  const src = photoUrl(first?.url || '');
+  const src = resolvePhotoUrl(first?.url, 'avatar');
   return src ? (
     <FitPhoto
       frame="my-avatar"
@@ -1692,15 +1704,54 @@ function visiblePhotos(profile: Profile, age: number) {
       p &&
       typeof p.url === 'string' &&
       !!p.url.trim() &&
-      !!photoUrl(p.url) &&
+      !!resolvePhotoUrl(p.url, 'card') &&
       (!sensitive(p) || age >= 18),
   );
 }
+function ExpandPhoto({ url, alt }: { url: string; alt: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className="expand-photo"
+        aria-label="Открыть фото на весь экран"
+        onClick={() => {
+          dialog.current?.showModal();
+          setOpen(true);
+        }}
+      >
+        <Maximize2 size={19} />
+      </button>
+      <dialog
+        ref={dialog}
+        className="full-photo"
+        aria-label={alt}
+        onClose={() => setOpen(false)}
+        onClick={(event) => {
+          event.stopPropagation();
+          dialog.current?.close();
+        }}
+      >
+        <button type="button" className="expand-photo" aria-label="Закрыть фото">
+          <X size={22} />
+        </button>
+        {open && (
+          <img src={resolvePhotoUrl(url, 'original')} alt={alt} referrerPolicy="no-referrer" />
+        )}
+      </dialog>
+    </>
+  );
+}
+
 function Gallery({
+  expandable = false,
   profile,
   age,
   policy,
 }: {
+  expandable?: boolean;
   profile: Profile;
   age: number;
   policy: PhotoPolicy;
@@ -1765,11 +1816,12 @@ function Gallery({
                   step(e.clientX - rect.left < rect.width / 2 ? -1 : 1);
                 }}
                 className={covered ? 'obscured' : ''}
-                src={photoUrl(p.url)}
+                src={resolvePhotoUrl(p.url, 'card')}
                 referrerPolicy="no-referrer"
                 alt={covered ? 'Скрытое фото' : profile.name}
                 onError={() => fail((old) => [...old, p.url])}
               />
+              {expandable && !covered && <ExpandPhoto url={p.url} alt={profile.name} />}
               {covered && (
                 <button
                   type="button"
@@ -2105,10 +2157,11 @@ function Dossier({
                       <FitPhoto
                         frame="dossier-photo"
                         loading="lazy"
-                        src={photoUrl(photo.url)}
+                        src={resolvePhotoUrl(photo.url, 'card')}
                         alt={'Фото ' + (i + 1)}
                         className={hidden ? 'obscured' : ''}
                       />
+                      {!hidden && <ExpandPhoto url={photo.url} alt={'Фото ' + (i + 1)} />}
                       {hidden && (
                         <button
                           className="glass-cover"
@@ -2422,7 +2475,7 @@ function clipURL(c: Clip) {
   if (local.startsWith('/uploads/')) return local;
   if (local.startsWith('uploads/')) return '/' + local;
   if (!local.includes('/')) return '/uploads/' + encodeURIComponent(local);
-  return photoUrl(local);
+  return mediaUrlForDisplay(local);
 }
 function Identity({
   person,
@@ -2448,12 +2501,13 @@ function Identity({
     (!person.photos?.length && !policy.sensitiveMode
       ? person.avatarUrl
       : undefined);
+  const avatar = resolvePhotoUrl(url, 'avatar');
   const name = person.name || 'Профиль';
   return (
     <button type="button" className="identity" onClick={open}>
       <span>
-        {url && photoUrl(url) ? (
-          <FitPhoto frame="round-photo" src={photoUrl(url)} alt="" />
+        {avatar ? (
+          <FitPhoto frame="round-photo" src={avatar} alt="" />
         ) : (
           name.slice(0, 1)
         )}
@@ -3340,10 +3394,10 @@ export default function App() {
       !photos.some(
         (item) =>
           item.url?.trim() &&
-          photoUrl(item.url) &&
+          resolvePhotoUrl(item.url, 'card') &&
           (photo?.url === item.url ||
             !(me?.photos ?? registrationPhotos).some(
-              (old) => photoUrl(old.url) === photoUrl(item.url),
+              (old) => resolvePhotoUrl(old.url, 'card') === resolvePhotoUrl(item.url, 'card'),
             )),
       )
     )
@@ -4017,6 +4071,11 @@ html,body,.app *{scrollbar-color:#45485e #15162355;scrollbar-width:thin}
 .badges span{background:#ffffff20;border:1px solid #ffffff36;backdrop-filter:blur(10px);border-radius:16px;padding:6px 10px;font-size:13px}
 .app .portrait .primary-btn,.app .live .primary-btn{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--ink);background:var(--accent);min-height:46px;pointer-events:auto;margin:5px 0 0}
 .portrait .slide-arrow{z-index:3}
+.app .expand-photo{position:absolute;top:24px;right:12px;z-index:4;display:grid;place-items:center;width:40px;height:40px;border:1px solid #ffffff30;border-radius:50%;background:#10121ccc;color:white;cursor:pointer}
+dialog.full-photo{position:fixed;inset:0;margin:0;padding:0;border:0;width:100%;height:100%;max-width:none;max-height:none;background:#090a10;color:white;overflow:hidden}
+dialog.full-photo::backdrop{background:#090a10}
+dialog.full-photo .expand-photo{top:calc(12px + env(safe-area-inset-top))}
+.app dialog.full-photo>img{display:block;width:100%;height:100%;object-fit:contain;cursor:zoom-out}
 .tags.goals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 .tags.goals button{min-height:64px;border-radius:16px;overflow-wrap:anywhere;text-align:left}
 .details dl{margin:14px 0}
@@ -4496,7 +4555,7 @@ body:has(.chat-mode){overflow:hidden}
             ) : tab === 'account' && me ? (
               <section className="account">
                 <article className="portrait">
-                  <Gallery profile={me} age={me.age} policy={photoPolicy} />
+                  <Gallery expandable profile={me} age={me.age} policy={photoPolicy} />
                   <div className="caption">
                     <h1>
                       <MyAvatar profile={me} policy={photoPolicy} /> {me.name},{' '}
@@ -4636,7 +4695,6 @@ body:has(.chat-mode){overflow:hidden}
                     name="age"
                     placeholder="Сколько вам лет?"
                     type="number"
-                    onWheel={(e) => e.currentTarget.blur()}
                     min={12}
                     max={50}
                     required
@@ -4714,7 +4772,7 @@ body:has(.chat-mode){overflow:hidden}
                     <FitPhoto
                       key={p.url + i}
                       frame="edit-photo"
-                      src={photoUrl(p.url)}
+                      src={resolvePhotoUrl(p.url, 'card')}
                       alt={'Фото ' + (i + 1)}
                     />
                   ))}
@@ -5628,7 +5686,7 @@ function ProfileBody({
           if (!(e.target as HTMLElement).closest('button')) open?.();
         }}
       >
-        <Gallery policy={policy} profile={current} age={viewerAge} />
+        <Gallery expandable={!open} policy={policy} profile={current} age={viewerAge} />
       </div>
       <div
         className="profile-info"
