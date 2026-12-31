@@ -4636,6 +4636,7 @@ body:has(.chat-mode){overflow:hidden}
                     name="age"
                     placeholder="Сколько вам лет?"
                     type="number"
+                    onWheel={(e) => e.currentTarget.blur()}
                     min={12}
                     max={50}
                     required
