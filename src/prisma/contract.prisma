@@ -1,0 +1,150 @@
+// use prisma-8
+
+capabilities {
+  +postgres18
+  +postgresDriver
+}
+
+model User {
+  id                 Int           @id @default(autoincrement())
+  telegramId         BigInt?       @unique
+  email              String?       @unique
+  passwordHash       String?
+  username           String?
+  role               String        @default("user") // "user" | "admin"
+  balance            Int           @default(0)      // Баланс монет для платных функций (откат свайпа)
+  isBanned           Boolean       @default(false)
+  banReason          String?
+  verificationStatus String        @default("unverified")
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @default(now())
+
+  profile            Profile?
+  verification       Verification?
+  sentSwipes         Swipe[]       @relation("SwipesSent")
+  recvSwipes         Swipe[]       @relation("SwipesReceived")
+  matchesAsA         Match[]       @relation("MatchUserA")
+  matchesAsB         Match[]       @relation("MatchUserB")
+  messages           Message[]
+  reportsSent        Report[]      @relation("ReportsSent")
+  reportsReceived    Report[]      @relation("ReportsReceived")
+}
+
+
+model Profile {
+  id                 Int      @id @default(autoincrement())
+  userId             Int      @unique
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  name               String
+  age                Int
+  gender             String   // Базовый пол для фильтрации ("male" | "female")
+  genderIdentity     String?  // Расширенный гендер/идентичность (по желанию)
+  lookingFor         String
+  relationshipGoal   String?  // "friends" | "online" | "short_term" | "long_term" | "flirt" | "networking"
+  city               String?
+  bio                String?
+  job                String?  // Работа / профессия
+  education          String?  // Образование / ВУЗ
+  height             Int?     // Рост в см
+  languages          String[] // Языки общения
+  maritalStatus      String?  // Семейное положение
+  smoking            String?  // Отношение к курению
+  alcohol            String?  // Отношение к алкоголю
+  zodiac             String?  // Знак зодиака
+  interests          String[]
+  mediaFavorites     Json?    // Любимая музыка (Spotify/Apple/YT), аниме (AniList/Jikan), фильмы (TMDB), книги (Google Books/OpenLibrary)
+  isVisible          Boolean  @default(true)
+  
+  photos             Photo[]
+  videos             Video[]
+}
+
+
+model Photo {
+  id          Int      @id @default(autoincrement())
+  profileId   Int
+  profile     Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  url         String
+  order       Int      @default(0)
+  isAdultOnly Boolean  @default(false)
+}
+
+
+model Swipe {
+  id           Int      @id @default(autoincrement())
+  fromUserId   Int
+  toUserId     Int
+  isLike       Boolean
+  isRead       Boolean  @default(false)
+  isDismissed  Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  fromUser     User     @relation("SwipesSent", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUser       User     @relation("SwipesReceived", fields: [toUserId], references: [id], onDelete: Cascade)
+
+  @@unique([fromUserId, toUserId])
+}
+
+model Match {
+  id              Int       @id @default(autoincrement())
+  userAId         Int
+  userBId         Int
+  pinnedMessageId Int?      // ID закреплённого сообщения в чате
+  createdAt       DateTime  @default(now())
+
+  userA           User      @relation("MatchUserA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB           User      @relation("MatchUserB", fields: [userBId], references: [id], onDelete: Cascade)
+  messages        Message[]
+
+  @@unique([userAId, userBId])
+}
+
+model Message {
+  id        Int      @id @default(autoincrement())
+  matchId   Int
+  senderId  Int
+  text      String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  match     Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  sender    User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+}
+
+model Verification {
+  id              Int      @id @default(autoincrement())
+  userId          Int      @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  documentType    String
+  frontUrl        String
+  backUrl         String?
+  frontHash       String?  // Цифровой отпечаток лицевой стороны
+  backHash        String?  // Цифровой отпечаток обратной стороны
+  ocrScore        Int      @default(0)
+  rejectionReason String?
+  createdAt       DateTime @default(now())
+}
+
+model Report {
+  id           Int      @id @default(autoincrement())
+  reporterId   Int
+  targetUserId Int
+  reason       String   // "fake_profile" | "inappropriate_photo" | "spam_abuse" | "underage" | "other"
+  details      String?
+  messageId    Int?     // Если жалоба на сообщение в чате
+  status       String   @default("open") // "open" | "resolved" | "dismissed"
+  createdAt    DateTime @default(now())
+
+  reporter     User     @relation("ReportsSent", fields: [reporterId], references: [id], onDelete: Cascade)
+  targetUser   User     @relation("ReportsReceived", fields: [targetUserId], references: [id], onDelete: Cascade)
+}
+
+model Video {
+  id          Int      @id @default(autoincrement())
+  profileId   Int
+  profile     Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  url         String
+  description String?
+  createdAt   DateTime @default(now())
+}

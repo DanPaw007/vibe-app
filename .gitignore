@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+node_modules
+.env
+apps/miniapp/.env
+uploads
+project.zip
+*.traineddata
+
