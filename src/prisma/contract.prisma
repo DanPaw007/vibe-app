@@ -104,7 +104,9 @@ model Message {
   id        Int      @id @default(autoincrement())
   matchId   Int
   senderId  Int
-  text      String
+  type      String   @default("text")
+  text      String?
+  mediaUrl  String?
   isRead    Boolean  @default(false)
   createdAt DateTime @default(now())
 

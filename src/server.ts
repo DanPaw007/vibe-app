@@ -9,8 +9,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import multer from 'multer';
 import Tesseract from 'tesseract.js';
-import { processAndUploadUserPhoto } from './services/imageStorage.js';
-
+import { processAndUploadUserPhoto, uploadMediaToR2 } from './services/imageStorage.js';
 
 const app = express();
 const PORT = 3001;
@@ -52,6 +51,10 @@ const uploadPhoto = multer({
 const uploadMemory = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 100 * 1024 * 1024 },
+  });
+  const uploadVideoMemory = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 200 * 1024 * 1024 }, // до 200 МБ в оперативной памяти
   });
 const uploadDoc = multer({
   dest: docsDir,
@@ -524,20 +527,37 @@ function containsForbiddenLinks(text: string): boolean {
     return linkRegex.test(text);
   }
   
-  // 10. Отправить сообщение в мэтч (с блокировкой ссылок + кнопка передачи своего ТГ)
-  app.post('/api/matches/:matchId/messages', authMiddleware, verifiedMiddleware, async (req: AuthRequest, res) => {
+  // 10. Отправить сообщение в мэтч (текст, голосовые, фото, видео в R2 + кнопка передачи своего ТГ)
+app.post(
+  '/api/matches/:matchId/messages',
+  authMiddleware,
+  verifiedMiddleware,
+  uploadVideoMemory.single('media'),
+  async (req: AuthRequest, res) => {
     try {
       const matchId = Number(req.params.matchId);
-      const isShareTelegram = Boolean(req.body.shareTelegram);
+      const isShareTelegram = req.body.shareTelegram === true || req.body.shareTelegram === 'true';
+      const msgType = String(req.body.type || 'text');
       let text = String(req.body.text || '').trim();
-  
+      let mediaUrl: string | null = req.body.mediaUrl ? String(req.body.mediaUrl) : null;
+
       const match = await db.orm.public.Match.where({ id: matchId }).first();
       if (!match || (match.userAId !== req.userId && match.userBId !== req.userId)) {
         res.status(403).json({ error: 'Нет доступа к этому чату' });
         return;
       }
-  
-      // Если нажата кнопка «Поделиться моим Telegram»
+
+      // Если прикреплён файл (голосовое, фото или видео) — грузим в Cloudflare R2
+      if (req.file) {
+        mediaUrl = await uploadMediaToR2(
+          'chat',
+          req.userId!,
+          req.file.buffer,
+          req.file.originalname,
+          req.file.mimetype,
+        );
+      }
+
       if (isShareTelegram) {
         const sender = await db.orm.public.User.where({ id: req.userId! }).first();
         if (!sender?.username) {
@@ -547,41 +567,50 @@ function containsForbiddenLinks(text: string): boolean {
           return;
         }
         text = `📱 Мой контакт в Telegram: @${sender.username} (https://t.me{sender.username})`;
-      } else {
-        // Обычное сообщение: проверяем, что пользователь не кидает скам-ссылки или чужие юзернеймы
+      } else if (msgType === 'text') {
         if (!text) {
           res.status(400).json({ error: 'Сообщение не может быть пустым' });
           return;
         }
         if (containsForbiddenLinks(text)) {
           res.status(400).json({
-            error: 'Отправка ссылок и контактов в чате запрещена для защиты от спама. Используйте кнопку «Поделиться своим Telegram».',
+            error: 'Ссылки в чате запрещены. Используйте кнопку отправки своего Telegram.',
           });
           return;
         }
       }
-  
+
       const message = await db.orm.public.Message.create({
         matchId,
         senderId: req.userId!,
-        text,
+        type: msgType,
+        text: text || '',
+        mediaUrl,
       });
+
       const recipientId = match.userAId === req.userId ? match.userBId : match.userAId;
       const recipientUser = await db.orm.public.User.where({ id: recipientId }).first();
       const senderProfile = await db.orm.public.Profile.where({ userId: req.userId! }).first();
-  
+
+      const previewLabel =
+        msgType === 'voice' ? '🎤 Голосовое сообщение' :
+        msgType === 'photo' ? '📷 Фотография' :
+        msgType === 'video' ? '🎬 Видео' :
+        msgType === 'gif' ? '👾 GIF' :
+        msgType === 'sticker' ? `✨ Стикер ${text}` : text;
+
       await sendTelegramNotification(
         recipientUser?.telegramId,
-        `💬 <b>Новое сообщение от ${senderProfile?.name || 'пользователя'}:</b>\n${text}`,
+        `💬 <b>Новое сообщение от ${senderProfile?.name || 'пользователя'}:</b>\n${previewLabel}`,
       );
-  
-  
+
       res.status(201).json({ message });
     } catch (error) {
       console.error('Ошибка отправки сообщения:', error);
       res.status(500).json({ error: 'Ошибка при отправке сообщения' });
     }
-  });
+  },
+);
   
   // 11. Загрузка фото в анкету (нарезка WebP + Cloudflare R2)
 app.post('/api/profile/photos', authMiddleware, uploadMemory.single('photo'), async (req: AuthRequest, res) => {
@@ -1144,38 +1173,42 @@ function verifyTelegramInitData(initData: string, botToken: string) {
     }
   });
   
-  // 19. Загрузка видео в ленту (TikTok-формат)
-app.post('/api/videos', authMiddleware, verifiedMiddleware, uploadVideo.single('video'), async (req: AuthRequest, res) => {
-    try {
-      if (!req.file) {
-        res.status(400).json({ error: 'Видеофайл не загружен' });
-        return;
-      }
-  
-      const profile = await db.orm.public.Profile.where({ userId: req.userId! }).first();
-      if (!profile) {
-        res.status(400).json({ error: 'Сначала заполните анкету' });
-        return;
-      }
-  
-      const ext = path.extname(req.file.originalname) || '.mp4';
-      const finalName = `${req.file.filename}${ext}`;
-      fs.renameSync(req.file.path, path.join(videosDir, finalName));
-  
-      const description = req.body.description ? String(req.body.description).trim() : null;
-  
-      const video = await db.orm.public.Video.create({
-        profileId: profile.id,
-        url: `/uploads/videos/${finalName}`,
-        description,
-      });
-  
-      res.status(201).json({ video });
-    } catch (error) {
-      console.error('Ошибка загрузки видео:', error);
-      res.status(500).json({ error: 'Ошибка при загрузке видео' });
+  // 19. Загрузка видео в ленту (напрямую в Cloudflare R2)
+app.post('/api/videos', authMiddleware, verifiedMiddleware, uploadVideoMemory.single('video'), async (req: AuthRequest, res) => {
+  try {
+    if (!req.file) {
+      res.status(400).json({ error: 'Видеофайл не загружен' });
+      return;
     }
-  });
+
+    const profile = await db.orm.public.Profile.where({ userId: req.userId! }).first();
+    if (!profile) {
+      res.status(400).json({ error: 'Сначала заполните анкету' });
+      return;
+    }
+
+    const videoUrl = await uploadMediaToR2(
+      'videos',
+      req.userId!,
+      req.file.buffer,
+      req.file.originalname,
+      req.file.mimetype,
+    );
+
+    const description = req.body.description ? String(req.body.description).trim() : null;
+
+    const video = await db.orm.public.Video.create({
+      profileId: profile.id,
+      url: videoUrl,
+      description,
+    });
+
+    res.status(201).json({ video });
+  } catch (error: any) {
+    console.error('Ошибка загрузки видео в R2:', error);
+    res.status(500).json({ error: error.message || 'Ошибка при загрузке видео' });
+  }
+});
   
   // 20. Получить видеоленту (в стиле TikTok)
   app.get('/api/videos/feed', authMiddleware, verifiedMiddleware, async (_req, res) => {

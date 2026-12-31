@@ -190,6 +190,13 @@
                   "kind": "scalar"
                 }
               },
+              "mediaUrl": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
               "senderId": {
                 "nullable": false,
                 "type": {
@@ -198,6 +205,13 @@
                 }
               },
               "text": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/text@1",
+                  "kind": "scalar"
+                }
+              },
+              "type": {
                 "nullable": false,
                 "type": {
                   "codecId": "pg/text@1",
@@ -253,11 +267,17 @@
                 "matchId": {
                   "column": "matchId"
                 },
+                "mediaUrl": {
+                  "column": "mediaUrl"
+                },
                 "senderId": {
                   "column": "senderId"
                 },
                 "text": {
                   "column": "text"
+                },
+                "type": {
+                  "column": "type"
                 }
               },
               "namespaceId": "public",
@@ -1506,6 +1526,11 @@
                   "dataType": "pg/int4",
                   "nullable": false
                 },
+                "mediaUrl": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "nullable": true
+                },
                 "senderId": {
                   "codecId": "pg/int4@1",
                   "dataType": "pg/int4",
@@ -1514,6 +1539,15 @@
                 "text": {
                   "codecId": "pg/text@1",
                   "dataType": "pg/text",
+                  "nullable": true
+                },
+                "type": {
+                  "codecId": "pg/text@1",
+                  "dataType": "pg/text",
+                  "default": {
+                    "kind": "literal",
+                    "value": "text"
+                  },
                   "nullable": false
                 }
               },
@@ -2398,7 +2432,7 @@
         "kind": "postgres-schema"
       }
     },
-    "storageHash": "21762370bba48d5c68eee4db33c60c626e67e180aa4ffe51b9225c9502232ad3"
+    "storageHash": "cdd10ff494316b0c1018dd9e9fa5fc3dc9031d9937c9e3753ff4eabafe8293bb"
   },
   "requiredCapabilities": [
     "conn.interactiveTransactions",

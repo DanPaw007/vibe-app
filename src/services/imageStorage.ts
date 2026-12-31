@@ -119,6 +119,38 @@ export async function processAndUploadUserPhoto(
 
   return { basePath, keys };
 }
+export async function uploadMediaToR2(
+  folder: 'videos' | 'chat',
+  ownerId: number | string,
+  buffer: Buffer,
+  originalName: string,
+  mimeType: string,
+): Promise<string> {
+  if (!buffer || buffer.length === 0) {
+    throw new Error('Получен пустой медиафайл');
+  }
+
+  // Определяем безопасное расширение файла
+  const rawExt = originalName.includes('.') ? originalName.split('.').pop()?.toLowerCase() : '';
+  const safeExt = rawExt && /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : mimeType.includes('audio') ? 'webm' : 'mp4';
+
+  const fileId = crypto.randomUUID();
+  const key = `${folder}/${ownerId}/${fileId}.${safeExt}`;
+
+  const command = new PutObjectCommand({
+    Bucket: R2_BUCKET,
+    Key: key,
+    Body: buffer,
+    ContentType: mimeType || 'application/octet-stream',
+    CacheControl: 'public, max-age=31536000, immutable',
+  });
+
+  await s3Client.send(command);
+
+  // Возвращаем полный публичный URL из R2 (или относительный ключ, если домен не задан)
+  const publicBase = (process.env.R2_PUBLIC_URL || process.env.VITE_R2_PUBLIC_URL || '').replace(/\/$/, '');
+  return publicBase ? `${publicBase}/${key}` : key;
+}
 export async function importPhotoFromUrl(
   userId: number | string,
   fileUrl: string,

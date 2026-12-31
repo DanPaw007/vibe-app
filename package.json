@@ -5,9 +5,13 @@
     "apps/*"
   ],
   "scripts": {
-    "dev:miniapp": "npm --workspace apps/miniapp run dev",
-    "contract:emit": "prisma contract emit"
-  },
+  "dev": "tsx watch src/server.ts",
+  "start": "tsx src/server.ts",
+  "dev:miniapp": "npm --workspace apps/miniapp run dev",
+  "build:miniapp": "npm --workspace apps/miniapp run build",
+  "contract:emit": "prisma contract emit"
+},
+
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
@@ -15,7 +19,7 @@
     "@types/multer": "^2.3.0",
     "@types/node": "^26.6.12",
     "prisma": "^8.0.1",
-    "tsx": "^4.23.17"
+    "tsx": "^4.23.18"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1200.0",
