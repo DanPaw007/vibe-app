@@ -620,11 +620,18 @@ app.post('/api/profile/photos', authMiddleware, uploadMemory.single('photo'), as
         return;
       }
   
-      const profile = await db.orm.public.Profile.where({ userId: req.userId! }).first();
-      if (!profile) {
-        res.status(400).json({ error: 'Сначала заполните анкету' });
-        return;
-      }
+      let profile = await db.orm.public.Profile.where({ userId: req.userId! }).first();
+if (!profile) {
+  profile = await db.orm.public.Profile.create({
+    userId: req.userId!,
+    name: 'Новый пользователь',
+    age: 18,
+    gender: 'male',
+    lookingFor: 'all',
+    languages: [],
+    interests: ['Музыка', 'Кино и сериалы', 'Путешествия'],
+  });
+}
   
       // Нарезаем 3 WebP-версии (original, card, avatar) и выгружаем в Cloudflare R2
       const { basePath } = await processAndUploadUserPhoto(req.userId!, req.file.buffer);
