@@ -321,13 +321,13 @@ function ExtendedFields({
     <>
       <label>
         Работа
-        <input name="work" maxLength={120} defaultValue={initial?.work ?? ''} />
+        <input autoComplete="off" name="work" maxLength={120} defaultValue={initial?.work ?? ''} />
       </label>
       <label className="height-control">
         Рост{' '}
         <output>{chosen.height ? chosen.height + ' см' : 'не указан'}</output>
-        <input type="hidden" name="height" value={chosen.height ?? ''} />
-        <input
+        <input autoComplete="off" type="hidden" name="height" value={chosen.height ?? ''} />
+        <input autoComplete="off"
           type="range"
           min={140}
           max={220}
@@ -348,7 +348,7 @@ function ExtendedFields({
           Не указывать рост
         </button>
       )}
-      <input type="hidden" name="languages" value={JSON.stringify(langs)} />
+      <input autoComplete="off" type="hidden" name="languages" value={JSON.stringify(langs)} />
       <b>Языки</b>
       <div className="tags">
         {Array.from(
@@ -379,7 +379,7 @@ function ExtendedFields({
       {keysOf(options).map((k) => (
         <React.Fragment key={k}>
           <b>{labels[k]}</b>
-          <input type="hidden" name={k} value={chosen[k] ?? ''} />
+          <input autoComplete="off" type="hidden" name={k} value={chosen[k] ?? ''} />
           <div className={k === 'searchPurpose' ? 'tags goals' : 'tags'}>
             {options[k].map((v) => (
               <button
@@ -397,7 +397,7 @@ function ExtendedFields({
         </React.Fragment>
       ))}
       <h2>Любимое медиа</h2>
-      <input
+      <input autoComplete="off"
         type="hidden"
         name="mediaFavorites"
         value={JSON.stringify(items)}
@@ -435,7 +435,7 @@ function ExtendedFields({
           </button>
         ))}
       </div>
-      <input
+      <input autoComplete="off"
         aria-label="Поиск медиа"
         placeholder={'Поиск в ' + sources[source]}
         value={query}
@@ -966,7 +966,7 @@ function ChatComposer({
     }
   }
   return (
-    <form
+    <form autoComplete="off"
       className="write"
       noValidate
       onSubmit={(e) => {
@@ -1040,7 +1040,7 @@ function ChatComposer({
         <>
           {!attachment && (
             <fieldset className="attachments" disabled={busy}>
-              <input
+              <input autoComplete="off"
                 hidden
                 type="file"
                 ref={file}
@@ -1122,7 +1122,7 @@ function ChatComposer({
           {attachment?.type === 'voice' ? (
             <span>Голосовое</span>
           ) : (
-            <input
+            <input autoComplete="off"
               name="text"
               disabled={busy}
               value={text}
@@ -1607,7 +1607,7 @@ function CityField({ initial }: { initial: string }) {
   }, [value, selected, open]);
   return (
     <div className="fields">
-      <input type="hidden" name="_point" value={point} />
+      <input autoComplete="off" type="hidden" name="_point" value={point} />
       <div
         style={{ position: 'relative' }}
         onBlur={(e) => {
@@ -1622,8 +1622,7 @@ function CityField({ initial }: { initial: string }) {
             Город
           </span>
 
-          <input
-            autoComplete="off"
+          <input autoComplete="off"
             required
             name="city"
             placeholder="Начните вводить город"
@@ -1704,7 +1703,7 @@ function visiblePhotos(profile: Profile, age: number) {
       p &&
       typeof p.url === 'string' &&
       !!p.url.trim() &&
-      !!resolvePhotoUrl(p.url, 'card') &&
+      !!resolvePhotoUrl(p.url, 'original') &&
       (!sensitive(p) || age >= 18),
   );
 }
@@ -1816,7 +1815,7 @@ function Gallery({
                   step(e.clientX - rect.left < rect.width / 2 ? -1 : 1);
                 }}
                 className={covered ? 'obscured' : ''}
-                src={resolvePhotoUrl(p.url, 'card')}
+                src={resolvePhotoUrl(p.url, 'original')}
                 referrerPolicy="no-referrer"
                 alt={covered ? 'Скрытое фото' : profile.name}
                 onError={() => fail((old) => [...old, p.url])}
@@ -1965,7 +1964,7 @@ function PhotoPicker({
         <strong className="drop-hint">Отпустите файл, чтобы загрузить</strong>
       )}
       {camera && <LiveCamera close={() => setCamera(false)} take={accept} />}
-      <input
+      <input autoComplete="off"
         hidden
         className="hidden"
         ref={gallery}
@@ -2157,7 +2156,7 @@ function Dossier({
                       <FitPhoto
                         frame="dossier-photo"
                         loading="lazy"
-                        src={resolvePhotoUrl(photo.url, 'card')}
+                        src={resolvePhotoUrl(photo.url, 'original')}
                         alt={'Фото ' + (i + 1)}
                         className={hidden ? 'obscured' : ''}
                       />
@@ -2313,7 +2312,7 @@ function ReportDialog({
         if (!busy) close();
       }}
     >
-      <form
+      <form autoComplete="off"
         className="fields"
         onSubmit={(e) => {
           e.preventDefault();
@@ -2339,7 +2338,7 @@ function ReportDialog({
 
         <label>
           Комментарий
-          <textarea
+          <textarea autoComplete="off"
             className="resize-none"
             name="details"
             rows={3}
@@ -2737,7 +2736,7 @@ function Composer({
     return () => URL.revokeObjectURL(url);
   }, [file]);
   return (
-    <form
+    <form autoComplete="off"
       noValidate
       className="fields compose"
       onSubmit={(e) => {
@@ -2782,7 +2781,7 @@ function Composer({
             >
               {i ? <Upload /> : <Camera />}
               {label}
-              <input
+              <input autoComplete="off"
                 hidden
                 type="file"
                 accept="video/*"
@@ -2812,7 +2811,7 @@ function Composer({
       </div>
       <label>
         Описание
-        <textarea
+        <textarea autoComplete="off"
           className="resize-none"
           name="description"
           rows={3}
@@ -2964,6 +2963,13 @@ export default function App() {
   }
 
   function validate(form: HTMLFormElement) {
+    const ageInput = form.querySelector<HTMLInputElement>('input[name="age"]');
+    if (ageInput) {
+      const years = Number(ageInput.value);
+      ageInput.setCustomValidity(
+        years >= 12 && years <= 50 ? '' : 'Укажите целое число от 12 до 50 лет.',
+      );
+    }
     const invalid = form.querySelector<HTMLInputElement | HTMLSelectElement>(
       'input:invalid,select:invalid,textarea:invalid',
     );
@@ -3394,10 +3400,10 @@ export default function App() {
       !photos.some(
         (item) =>
           item.url?.trim() &&
-          resolvePhotoUrl(item.url, 'card') &&
+          resolvePhotoUrl(item.url, 'original') &&
           (photo?.url === item.url ||
             !(me?.photos ?? registrationPhotos).some(
-              (old) => resolvePhotoUrl(old.url, 'card') === resolvePhotoUrl(item.url, 'card'),
+              (old) => resolvePhotoUrl(old.url, 'original') === resolvePhotoUrl(item.url, 'original'),
             )),
       )
     )
@@ -4302,7 +4308,7 @@ body:has(.chat-mode){overflow:hidden}
                 )}
               </section>
             ) : !token ? (
-              <form
+              <form autoComplete="off"
                 noValidate
                 key="auth"
                 className="panel fields"
@@ -4351,23 +4357,19 @@ body:has(.chat-mode){overflow:hidden}
                 <h1>{register ? 'Знакомимся?' : 'С возвращением!'}</h1>
                 <label>
                   Email
-                  <input
+                  <input autoComplete="off"
                     name="email"
                     type="email"
-                    autoComplete="email"
                     required
                   />
                 </label>
                 <label htmlFor="password">Пароль</label>
                 <div className="password-wrap">
                   {' '}
-                  <input
+                  <input autoComplete="off"
                     name="password"
                     id="password"
                     type={showPassword ? 'text' : 'password'}
-                    autoComplete={
-                      register ? 'new-password' : 'current-password'
-                    }
                     minLength={register ? 6 : 1}
                     required
                   />
@@ -4429,7 +4431,7 @@ body:has(.chat-mode){overflow:hidden}
                         ? 'Перейти к QR-коду'
                         : 'Загрузить фото с компьютера'}
                     </button>
-                    <form
+                    <form autoComplete="off"
                       noValidate
                       className={
                         'fields ' + (desktopUpload ? '' : 'desktop-hidden')
@@ -4592,7 +4594,7 @@ body:has(.chat-mode){overflow:hidden}
                 </section>
               </section>
             ) : tab === 'profile' ? (
-              <form
+              <form autoComplete="off"
                 noValidate
                 key="profile"
                 className="panel fields profile-editor"
@@ -4678,7 +4680,7 @@ body:has(.chat-mode){overflow:hidden}
                     Имя
                   </span>
 
-                  <input
+                  <input autoComplete="off"
                     name="name"
                     placeholder="Как вас зовут?"
                     required
@@ -4691,16 +4693,16 @@ body:has(.chat-mode){overflow:hidden}
                     Возраст
                   </span>
 
-                  <input
+                  <input autoComplete="off"
                     name="age"
                     placeholder="Сколько вам лет?"
-                    type="number"
-                    min={12}
-                    max={50}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     required
                     value={age}
                     onChange={(e) => {
-                      setAge(e.target.value);
+                      setAge(e.target.value.replace(/\D/g, ''));
                     }}
                   />
                 </label>
@@ -4730,7 +4732,7 @@ body:has(.chat-mode){overflow:hidden}
                     О себе
                   </span>
 
-                  <textarea
+                  <textarea autoComplete="off"
                     className="resize-none"
                     style={{ resize: 'none' }}
                     name="bio"
@@ -4772,7 +4774,7 @@ body:has(.chat-mode){overflow:hidden}
                     <FitPhoto
                       key={p.url + i}
                       frame="edit-photo"
-                      src={resolvePhotoUrl(p.url, 'card')}
+                      src={resolvePhotoUrl(p.url, 'original')}
                       alt={'Фото ' + (i + 1)}
                     />
                   ))}
@@ -5330,7 +5332,7 @@ body:has(.chat-mode){overflow:hidden}
                     </div>
                     <label className="range-label">
                       Минимальный возраст
-                      <input
+                      <input autoComplete="off"
                         type="range"
                         min={allowedMin}
                         max={allowedMax}
@@ -5342,7 +5344,7 @@ body:has(.chat-mode){overflow:hidden}
                     </label>
                     <label className="range-label">
                       Максимальный возраст
-                      <input
+                      <input autoComplete="off"
                         type="range"
                         min={allowedMin}
                         max={allowedMax}
