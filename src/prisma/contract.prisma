@@ -43,6 +43,8 @@ model Profile {
   lookingFor         String
   relationshipGoal   String?  // "friends" | "online" | "short_term" | "long_term" | "flirt" | "networking"
   city               String?
+  latitude           Float?
+  longitude          Float?
   bio                String?
   job                String?  // Работа / профессия
   education          String?  // Образование / ВУЗ

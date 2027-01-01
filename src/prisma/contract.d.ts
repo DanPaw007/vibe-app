@@ -18,7 +18,7 @@ import type {
 } from '@prisma/orm-postgres/contract-types';
 
 export type StorageHash =
-  StorageHashBase<'cdd10ff494316b0c1018dd9e9fa5fc3dc9031d9937c9e3753ff4eabafe8293bb'>;
+  StorageHashBase<'b83a9a03cd79c04ab6bc5518f226d0db9a7b1e5e0b2200b11474151b7118701a'>;
 export type ExecutionHash = ExecutionHashBase<string>;
 export type ProfileHash =
   ProfileHashBase<'920532fde7341fbe4f5288c999ab3fa01252b7c83634ff4234ad3e8c751e2cc7'>;
@@ -370,6 +370,8 @@ export namespace Models {
     isVisible: FieldOutputTypes['public']['Profile']['isVisible'];
     job: FieldOutputTypes['public']['Profile']['job'];
     languages: FieldOutputTypes['public']['Profile']['languages'];
+    latitude: FieldOutputTypes['public']['Profile']['latitude'];
+    longitude: FieldOutputTypes['public']['Profile']['longitude'];
     lookingFor: FieldOutputTypes['public']['Profile']['lookingFor'];
     maritalStatus: FieldOutputTypes['public']['Profile']['maritalStatus'];
     mediaFavorites: FieldOutputTypes['public']['Profile']['mediaFavorites'];
@@ -845,6 +847,18 @@ type ContractBase = Omit<
                   readonly codecId: 'pg/text@1';
                   readonly nullable: false;
                   readonly many: { readonly elementNullable: false };
+                };
+                readonly latitude: {
+                  readonly dataType: 'pg/float8';
+                  readonly codecId: 'pg/float8@1';
+                  readonly nullable: true;
+                  readonly many: false;
+                };
+                readonly longitude: {
+                  readonly dataType: 'pg/float8';
+                  readonly codecId: 'pg/float8@1';
+                  readonly nullable: true;
+                  readonly many: false;
                 };
                 readonly lookingFor: {
                   readonly dataType: 'pg/text';
@@ -1661,6 +1675,14 @@ type ContractBase = Omit<
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
                 readonly many: { readonly elementNullable: false };
               };
+              readonly latitude: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/float8@1' };
+              };
+              readonly longitude: {
+                readonly nullable: true;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/float8@1' };
+              };
               readonly lookingFor: {
                 readonly nullable: false;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/text@1' };
@@ -1744,6 +1766,8 @@ type ContractBase = Omit<
                 readonly isVisible: { readonly column: 'isVisible' };
                 readonly job: { readonly column: 'job' };
                 readonly languages: { readonly column: 'languages' };
+                readonly latitude: { readonly column: 'latitude' };
+                readonly longitude: { readonly column: 'longitude' };
                 readonly lookingFor: { readonly column: 'lookingFor' };
                 readonly maritalStatus: { readonly column: 'maritalStatus' };
                 readonly mediaFavorites: { readonly column: 'mediaFavorites' };

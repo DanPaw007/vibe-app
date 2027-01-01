@@ -217,9 +217,9 @@ app.post('/api/profile', authMiddleware, async (req: AuthRequest, res) => {
     try {
       const {
         name, age, gender, genderIdentity, lookingFor, relationshipGoal,
-        city, bio, job, education, height, languages, maritalStatus,
+        city, latitude, longitude, bio, job, education, height, languages, maritalStatus,
         smoking, alcohol, zodiac, interests, mediaFavorites,
-      } = req.body;
+      } = req.body;  
   
       if (!name || !age || !gender || !lookingFor) {
         res.status(400).json({ error: 'Заполните имя, возраст, пол и кого ищете' });
@@ -237,7 +237,8 @@ app.post('/api/profile', authMiddleware, async (req: AuthRequest, res) => {
         res.status(400).json({ error: 'Выберите минимум 3 интереса' });
         return;
       }
-  
+      const existing = await db.orm.public.Profile.where({ userId: req.userId! }).first();
+
       const data = {
         name: String(name).trim(),
         age: numericAge,
@@ -246,6 +247,8 @@ app.post('/api/profile', authMiddleware, async (req: AuthRequest, res) => {
         lookingFor: String(lookingFor),
         relationshipGoal: relationshipGoal ? String(relationshipGoal) : null,
         city: city ? String(city).trim() : null,
+        latitude: latitude !== undefined && latitude !== null && latitude !== '' ? Number(latitude) : (existing?.latitude ?? null),
+        longitude: longitude !== undefined && longitude !== null && longitude !== '' ? Number(longitude) : (existing?.longitude ?? null),  
         bio: bio ? String(bio).trim() : null,
         job: job ? String(job).trim() : null,
         education: education ? String(education) : null,
@@ -258,8 +261,6 @@ app.post('/api/profile', authMiddleware, async (req: AuthRequest, res) => {
         interests: parsedInterests,
         mediaFavorites: mediaFavorites || [],
       };
-  
-      const existing = await db.orm.public.Profile.where({ userId: req.userId! }).first();
   
       let profile;
       if (existing) {
@@ -286,73 +287,91 @@ app.post('/api/profile', authMiddleware, async (req: AuthRequest, res) => {
   });
   // 6. Лента кандидатов для свайпов
 app.get('/api/feed', authMiddleware, verifiedMiddleware, async (req: AuthRequest, res) => {
-    try {
-      const me = await db.orm.public.Profile.where({ userId: req.userId! }).first();
-      if (!me) {
-        res.status(400).json({ error: 'Сначала заполните свою анкету' });
-        return;
-      }
-  
-      // Собираем ID всех, кого текущий пользователь уже свайпнул
-      const mySwipes = await db.orm.public.Swipe
-        .select('toUserId')
-        .where({ fromUserId: req.userId! })
-        .all();
-  
-      const excludedIds = [req.userId!, ...mySwipes.map((s) => s.toUserId)];
-      const isGeneralFeed = req.query.mode === 'all';
-  
-      // Загружаем все фото один раз, чтобы прикрепить их к анкетам
-      const allPhotos = await db.orm.public.Photo.all();
-      const attachPhotos = (profiles: typeof me[]) =>
-        profiles.map((profile) => {
-          const userPhotos = allPhotos
-            .filter((ph) => ph.profileId === profile.id)
-            .filter((ph) => (me.age < 18 ? !ph.isAdultOnly : true));
-          return { ...profile, photos: userPhotos };
-        });
-  
-      // Если открыта общая «Лента» (?mode=all) — отдаём анкеты без возрастного фильтра
-      if (isGeneralFeed) {
-        const feed = await db.orm.public.Profile
-          .where({ isVisible: true })
-          .where((p) => p.userId.notIn(excludedIds))
-          .limit(30)
-          .all();
-  
-        res.json({ feed: attachPhotos(feed) });
-        return;
-      }
-  
-      // Если открыты «Знакомства» — применяем возрастные пороги
-      let minAge: number;
-      let maxAge: number;
-  
-      if (me.age < 18) {
-        const allowedMin = Math.max(12, me.age - 2);
-        const allowedMax = Math.min(17, me.age + 3);
-        minAge = Math.max(allowedMin, Number(req.query.minAge) || allowedMin);
-        maxAge = Math.min(allowedMax, Number(req.query.maxAge) || allowedMax);
-      } else {
-        minAge = Math.max(18, Number(req.query.minAge) || 18);
-        maxAge = Math.min(50, Number(req.query.maxAge) || 50);
-      }
-  
-      // Ищем подходящие анкеты
-      const feed = await db.orm.public.Profile
-        .where({ isVisible: true })
-        .where((p) => p.userId.notIn(excludedIds))
-        .where((p) => and(p.age.gte(minAge), p.age.lte(maxAge)))
-        .with((q) => me.lookingFor !== 'all' && q.where({ gender: me.lookingFor }))
-        .limit(20)
-        .all();
-  
-      res.json({ feed: attachPhotos(feed) });
-    } catch (error) {
-      console.error('Ошибка загрузки ленты:', error);
-      res.status(500).json({ error: 'Ошибка при загрузке ленты' });
+  try {
+    const me = await db.orm.public.Profile.where({ userId: req.userId! }).first();
+    if (!me) {
+      res.status(400).json({ error: 'Сначала заполните свою анкету' });
+      return;
     }
-  });     
+
+    const mySwipes = await db.orm.public.Swipe
+      .select('toUserId')
+      .where({ fromUserId: req.userId! })
+      .all();
+
+    const excludedIds = [req.userId!, ...mySwipes.map((s) => s.toUserId)];
+
+    // Вспомогательный расчёт расстояния по координатам (в км)
+    const calcDistanceKm = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+      const R = 6371;
+      const dLat = ((lat2 - lat1) * Math.PI) / 180;
+      const dLon = ((lon2 - lon1) * Math.PI) / 180;
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos((lat1 * Math.PI) / 180) *
+          Math.cos((lat2 * Math.PI) / 180) *
+          Math.sin(dLon / 2) *
+          Math.sin(dLon / 2);
+      return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+    };
+
+    const allPhotos = await db.orm.public.Photo.all();
+    const attachPhotosAndDist = (profiles: typeof me[]) =>
+      profiles.map((profile) => {
+        const userPhotos = allPhotos
+          .filter((ph) => ph.profileId === profile.id)
+          .filter((ph) => (me.age < 18 ? !ph.isAdultOnly : true));
+
+        let distanceKm: number | null = null;
+        if (
+          me.latitude != null &&
+          me.longitude != null &&
+          profile.latitude != null &&
+          profile.longitude != null
+        ) {
+          distanceKm = calcDistanceKm(me.latitude, me.longitude, profile.latitude, profile.longitude);
+        }
+
+        return { ...profile, photos: userPhotos, distanceKm };
+      });
+
+    // Базовые возрастные границы
+    const baseMin = me.age < 18 ? 12 : 18;
+    const baseMax = me.age < 18 ? 17 : 50;
+
+    const reqMinAge = Number(req.query.minAge);
+    const reqMaxAge = Number(req.query.maxAge);
+    const expandAge = req.query.expandAge === 'true';
+
+    const minAge = reqMinAge ? Math.max(baseMin, expandAge ? reqMinAge - 3 : reqMinAge) : baseMin;
+    const maxAge = reqMaxAge ? Math.min(baseMax, expandAge ? reqMaxAge + 3 : reqMaxAge) : baseMax;
+
+    const maxDistance = Number(req.query.maxDistance) || 0;
+    const expandDistance = req.query.expandDistance === 'true';
+
+    const rawCandidates = await db.orm.public.Profile
+      .where({ isVisible: true })
+      .where((p) => p.userId.notIn(excludedIds))
+      .all();
+
+    const filtered = attachPhotosAndDist(rawCandidates).filter((cand) => {
+      // Фильтр по полу (кого ищу)
+      if (me.lookingFor !== 'all' && cand.gender !== me.lookingFor) return false;
+      // Фильтр по возрасту
+      if (cand.age < minAge || cand.age > maxAge) return false;
+      // Фильтр по расстоянию (если включён ползунок и не включено расширение поиска)
+      if (maxDistance > 0 && !expandDistance && cand.distanceKm !== null && cand.distanceKm > maxDistance) {
+        return false;
+      }
+      return true;
+    });
+
+    res.json({ feed: filtered.slice(0, 30) });
+  } catch (error) {
+    console.error('Ошибка загрузки ленты:', error);
+    res.status(500).json({ error: 'Ошибка при загрузке ленты' });
+  }
+});
   
   // 7. Свайп (лайк или дизлайк) + проверка взаимного мэтча + уведомление в ТГ
 app.post('/api/swipe', authMiddleware, verifiedMiddleware, async (req: AuthRequest, res) => {
@@ -1501,120 +1520,135 @@ app.post('/api/swipe/undo/invoice', authMiddleware, verifiedMiddleware, async (r
   });
   // 26. Универсальный поиск любимых медиа (AniList, Jikan, Google Books, Open Library, TMDB, Apple Music / Spotify / YouTube)
 app.get('/api/media/search', authMiddleware, async (req, res) => {
-    try {
-        const rawSource = String(req.query.source || req.query.type || req.query.category || 'music').toLowerCase();
-        const source =
-          rawSource.includes('anilist') ? 'anilist' :
-          rawSource.includes('jikan') ? 'jikan' :
-          rawSource.includes('google') ? 'google_books' :
-          rawSource.includes('open') ? 'open_library' :
-          rawSource.includes('tmdb') || rawSource.includes('movie') ? 'tmdb' : 'music';
-      const q = String(req.query.q || '').trim();
-      if (!q) {
-        res.json({ items: [] });
-        return;
-      }
-  
-      const encoded = encodeURIComponent(q);
-  
-      // 1. Аниме через AniList GraphQL API
-      if (source === 'anilist') {
-        const query = `query ($search: String) { Page(perPage: 6) { media(search: $search, type: ANIME) { id title { romaji english } coverImage { medium } } } }`;
-        const r = await fetch(['https:/', 'graphql.anilist.co'].join('/'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query, variables: { search: q } }),
-        });
-        const json: any = await r.json();
-        const items = (json?.data?.Page?.media || []).map((m: any) => ({
-          id: String(m.id),
-          source: 'AniList',
-          title: m.title?.english || m.title?.romaji,
-          subtitle: 'Аниме',
-          image: m.coverImage?.medium || null,
-        }));
-        res.json({ items });
-        return;
-      }
-  
-      // 2. Аниме/манга через Jikan API (MyAnimeList)
-      if (source === 'jikan') {
-        const r = await fetch(['https:/', 'api.jikan.moe', 'v4', `anime?q=${encoded}&limit=6`].join('/'));
-        const json: any = await r.json();
-        const items = (json?.data || []).map((m: any) => ({
-          id: String(m.mal_id),
-          source: 'Jikan',
-          title: m.title_english || m.title,
-          subtitle: `Аниме • ★ ${m.score || 'N/A'}`,
-          image: m.images?.jpg?.image_url || null,
-        }));
-        res.json({ items });
-        return;
-      }
-  
-      // 3. Книги через Google Books API
-      if (source === 'google_books') {
-        const r = await fetch(['https:/', 'https://googleapis.com', 'books', 'v1', `volumes?q=${encoded}&maxResults=6`].join('/'));
-        const json: any = await r.json();
-        const items = (json?.items || []).map((b: any) => ({
-          id: b.id,
-          source: 'Google Books',
-          title: b.volumeInfo?.title,
-          subtitle: (b.volumeInfo?.authors || []).join(', ') || 'Книга',
-          image: b.volumeInfo?.imageLinks?.thumbnail?.replace('http://', 'https://') || null,
-        }));
-        res.json({ items });
-        return;
-      }
-  
-      // 4. Книги через Open Library API
-      if (source === 'open_library') {
-        const r = await fetch(['https:/', 'openlibrary.org', `search.json?q=${encoded}&limit=6`].join('/'));
-        const json: any = await r.json();
-        const items = (json?.docs || []).map((b: any) => ({
-          id: b.key,
-          source: 'Open Library',
-          title: b.title,
-          subtitle: (b.author_name || []).join(', ') || 'Книга',
-          image: b.cover_i ? ['https:/', 'covers.openlibrary.org', 'b', 'id', `${b.cover_i}-M.jpg`].join('/') : null,
-        }));
-        res.json({ items });
-        return;
-      }
-  
-      // 5. Фильмы и сериалы (TMDB или публичный iTunes Movies/TV)
-      if (source === 'tmdb') {
-        const tmdbKey = process.env.TMDB_API_KEY;
-        if (tmdbKey) {
-          const r = await fetch(['https:/', 'api.themoviedb.org', '3', 'search', `multi?api_key=${tmdbKey}&language=ru-RU&query=${encoded}`].join('/'));
-          const json: any = await r.json();
-          const items = (json?.results || []).slice(0, 6).map((m: any) => ({
-            id: String(m.id),
-            source: 'TMDB',
-            title: m.title || m.name,
-            subtitle: m.media_type === 'tv' ? 'Сериал' : 'Фильм',
-            image: m.poster_path ? ['https:/', 'image.tmdb.org', 't', 'p', `w200${m.poster_path}`].join('/') : null,
-          }));
-          res.json({ items });
-          return;
-        }
-        const r = await fetch(['https:/', 'https://apple.com', `search?term=${encoded}&media=movie&limit=6`].join('/'));
-        const json: any = await r.json();
-        const items = (json?.results || []).map((m: any) => ({
-          id: String(m.trackId),
-          source: 'Кино / ТВ',
-          title: m.trackName,
-          subtitle: m.primaryGenreName || 'Фильм',
-          image: m.artworkUrl100 || null,
-        }));
-        res.json({ items });
-        return;
-      }
-  
-      // 6. Музыка (Apple Music / Spotify / YouTube Music)
-      const r = await fetch(['https:/', 'https://apple.com', `search?term=${encoded}&entity=song&limit=6`].join('/'));
+  try {
+    const rawSource = String(req.query.source || req.query.type || req.query.category || 'music').toLowerCase();
+    const source =
+      rawSource.includes('anilist') ? 'anilist' :
+      rawSource.includes('jikan') ? 'jikan' :
+      rawSource.includes('google') ? 'google_books' :
+      rawSource.includes('open') ? 'open_library' :
+      rawSource.includes('tmdb') || rawSource.includes('movie') ? 'tmdb' : 'music';
+
+    const q = String(req.query.q || '').trim();
+    if (!q) {
+      res.json({ items: [] });
+      return;
+    }
+
+    const encoded = encodeURIComponent(q);
+
+    // 1. Аниме через AniList GraphQL API
+    if (source === 'anilist') {
+      const query = `query ($search: String) { Page(perPage: 6) { media(search: $search, type: ANIME) { id title { romaji english } coverImage { medium } } } }`;
+      const r = await fetch(['https:/', 'graphql.anilist.co'].join('/'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, variables: { search: q } }),
+      });
       const json: any = await r.json();
-      const items = (json?.results || []).map((t: any) => ({
+      const items = (json?.data?.Page?.media || []).map((m: any) => ({
+        id: String(m.id),
+        source: 'AniList',
+        title: m.title?.english || m.title?.romaji,
+        subtitle: 'Аниме',
+        image: m.coverImage?.medium || null,
+        externalUrl: ['https:/', 'anilist.co', 'anime', String(m.id)].join('/'),
+      }));
+      res.json({ items });
+      return;
+    }
+
+    // 2. Аниме/манга через Jikan API (MyAnimeList)
+    if (source === 'jikan') {
+      const r = await fetch(['https:/', 'api.jikan.moe', 'v4', `anime?q=${encoded}&limit=6`].join('/'));
+      const json: any = await r.json();
+      const items = (json?.data || []).map((m: any) => ({
+        id: String(m.mal_id),
+        source: 'Jikan',
+        title: m.title_english || m.title,
+        subtitle: `Аниме • ★ ${m.score || 'N/A'}`,
+        image: m.images?.jpg?.image_url || null,
+        externalUrl: m.url || ['https:/', 'myanimelist.net', 'anime', String(m.mal_id)].join('/'),
+      }));
+      res.json({ items });
+      return;
+    }
+
+    // 3. Книги через Google Books API
+    if (source === 'google_books') {
+      const r = await fetch(['https:/', 'https://googleapis.com', 'books', 'v1', `volumes?q=${encoded}&maxResults=6`].join('/'));
+      const json: any = await r.json();
+      const items = (json?.items || []).map((b: any) => ({
+        id: b.id,
+        source: 'Google Books',
+        title: b.volumeInfo?.title,
+        subtitle: (b.volumeInfo?.authors || []).join(', ') || 'Книга',
+        image: b.volumeInfo?.imageLinks?.thumbnail?.replace('http://', 'https://') || null,
+        externalUrl: b.volumeInfo?.infoLink || ['https:/', 'https://google.com', `books?id=${b.id}`].join('/'),
+      }));
+      res.json({ items });
+      return;
+    }
+
+    // 4. Книги через Open Library API
+    if (source === 'open_library') {
+      const r = await fetch(['https:/', 'openlibrary.org', `search.json?q=${encoded}&limit=6`].join('/'));
+      const json: any = await r.json();
+      const items = (json?.docs || []).map((b: any) => ({
+        id: b.key,
+        source: 'Open Library',
+        title: b.title,
+        subtitle: (b.author_name || []).join(', ') || 'Книга',
+        image: b.cover_i ? ['https:/', 'covers.openlibrary.org', 'b', 'id', `${b.cover_i}-M.jpg`].join('/') : null,
+        externalUrl: `https://openlibrary.org${b.key}`,
+      }));
+      res.json({ items });
+      return;
+    }
+
+    // 5. Фильмы и сериалы (TMDB или публичный iTunes Movies)
+    if (source === 'tmdb') {
+      const tmdbKey = process.env.TMDB_API_KEY;
+      if (tmdbKey) {
+        const r = await fetch(['https:/', 'api.themoviedb.org', '3', 'search', `multi?api_key=${tmdbKey}&language=ru-RU&query=${encoded}`].join('/'));
+        const json: any = await r.json();
+        const items = (json?.results || []).slice(0, 6).map((m: any) => ({
+          id: String(m.id),
+          source: 'TMDB',
+          title: m.title || m.name,
+          subtitle: m.media_type === 'tv' ? 'Сериал' : 'Фильм',
+          image: m.poster_path ? ['https:/', 'image.tmdb.org', 't', 'p', `w200${m.poster_path}`].join('/') : null,
+          externalUrl: ['https:/', 'www.themoviedb.org', m.media_type === 'tv' ? 'tv' : 'movie', String(m.id)].join('/'),
+        }));
+        res.json({ items });
+        return;
+      }
+      const r = await fetch(['https:/', 'https://apple.com', `search?term=${encoded}&media=movie&limit=6`].join('/'));
+      const json: any = await r.json();
+      const items = (json?.results || []).map((m: any) => ({
+        id: String(m.trackId),
+        source: 'TMDB',
+        title: m.trackName,
+        subtitle: m.primaryGenreName || 'Фильм',
+        image: m.artworkUrl100 || null,
+        externalUrl: ['https:/', 'www.themoviedb.org', `search?query=${encodeURIComponent(m.trackName)}`].join('/'),
+      }));
+      res.json({ items });
+      return;
+    }
+
+    // 6. Музыка (Spotify / Apple Music / YouTube Music)
+    const r = await fetch(['https:/', 'https://apple.com', `search?term=${encoded}&entity=song&limit=6`].join('/'));
+    const json: any = await r.json();
+    const items = (json?.results || []).map((t: any) => {
+      const queryStr = encodeURIComponent(`${t.artistName} ${t.trackName}`);
+      const externalUrl = rawSource.includes('spotify')
+        ? ['https:/', 'https://spotify.com', 'search', queryStr].join('/')
+        : rawSource.includes('youtube')
+          ? ['https:/', 'https://youtube.com', `search?q=${queryStr}`].join('/')
+          : t.trackViewUrl || ['https:/', 'https://apple.com', `search?term=${queryStr}`].join('/');
+
+      return {
         id: String(t.trackId),
         source: rawSource.includes('spotify')
           ? 'Spotify'
@@ -1625,13 +1659,16 @@ app.get('/api/media/search', authMiddleware, async (req, res) => {
         subtitle: t.artistName,
         image: t.artworkUrl100 || null,
         previewUrl: t.previewUrl || null,
-      }));
-      res.json({ items });
-    } catch (error) {
-      console.error('Ошибка поиска медиа:', error);
-      res.json({ items: [] });
-    }
-  });
+        externalUrl,
+      };
+    });
+    res.json({ items });
+  } catch (error) {
+    console.error('Ошибка поиска медиа:', error);
+    res.json({ items: [] });
+  }
+});
+
   // Опрос обновлений Telegram-бота: команда /start и подтверждение оплаты Telegram Stars
 let lastUpdateId = 0;
 async function pollBotCommands() {
