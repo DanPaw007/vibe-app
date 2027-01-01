@@ -948,7 +948,13 @@ const bioPrompts = [
   'Какого человека ищешь и какой вайб тебе близок?',
   'Твой идеальный выходной или забавный факт о тебе?',
 ];
-const bioStyles = ['Юмор', 'Романтика', 'Классика', 'Дерзкий'];
+const bioStyles = [
+  { id: 'humor', label: 'Юмор' },
+  { id: 'romantic', label: 'Романтика' },
+  { id: 'classic', label: 'Классика' },
+  { id: 'bold', label: 'Дерзкий' },
+] as const;
+type BioStyle = (typeof bioStyles)[number]['id'];
 type AiRun = (task: () => Promise<void>) => Promise<void>;
 
 function aiText(response: unknown, fields: string[]) {
@@ -979,7 +985,7 @@ function aiError(error: unknown) {
 function BioEditor({ initial, token, run }: { initial: string; token: string; run: AiRun }) {
   const [bio, setBio] = useState(initial);
   const [answers, setAnswers] = useState(() => bioPrompts.map(() => ''));
-  const [style, setStyle] = useState('Классика');
+  const [style, setStyle] = useState<BioStyle>('classic');
   const [generated, setGenerated] = useState(false);
   const [error, setError] = useState('');
   const [phase, setPhase] = useState<'idle' | 'permission' | 'recording' | 'transcribing' | 'generating'>('idle');
@@ -1068,7 +1074,7 @@ function BioEditor({ initial, token, run }: { initial: string; token: string; ru
           if (!chunks.length) throw new Error('Запись пустая. Запишите ответ ещё раз.');
           const form = new FormData();
           form.append('audio', new Blob(chunks, { type: 'audio/webm' }), 'answer.webm');
-          const response = await request<unknown>('/ai/bio/transcribe', token, form, task.signal);
+          const response = await request<unknown>('/api/ai/bio/transcribe', token, form, task.signal);
           if (task.signal.aborted) return;
           const text = aiText(aiPayload(response), ['text', 'transcript', 'transcription']);
           if (!text) throw new Error('Не удалось распознать речь. Попробуйте ещё раз.');
@@ -1091,7 +1097,7 @@ function BioEditor({ initial, token, run }: { initial: string; token: string; ru
     setError('');
     setPhase('generating');
     try {
-      const result = await request<unknown>('/ai/bio/generate', token, {
+      const result = await request<unknown>('/api/ai/bio/generate', token, {
         answers: answers.map((a) => a.trim()), style,
       }, task.signal);
       if (task.signal.aborted) return;
@@ -1145,8 +1151,10 @@ function BioEditor({ initial, token, run }: { initial: string; token: string; ru
             );
           })}
           <div className="tags" role="group" aria-label="Стиль описания">
-            {bioStyles.map((s) => <button key={s} type="button" disabled={busy}
-              aria-pressed={s === style} onClick={() => setStyle(s)}>{s}</button>)}
+            {bioStyles.map(({ id, label }) => (
+              <button key={id} type="button" disabled={busy}
+                aria-pressed={id === style} onClick={() => setStyle(id)}>{label}</button>
+            ))}
           </div>
           {busy && <small role="status">{phase === 'permission' ? 'Разрешите доступ к микрофону…'
             : phase === 'recording' ? 'Идёт запись. Нажмите на квадрат, чтобы остановить.'
@@ -1155,7 +1163,7 @@ function BioEditor({ initial, token, run }: { initial: string; token: string; ru
           {generated && <p className="ai-result" aria-live="polite">{bio}</p>}
           <button type="button" className={generated ? 'pill' : 'primary-btn'}
             disabled={busy || !answers.some((a) => a.trim())} onClick={() => void generate()}>
-            {generated ? 'Сгенерировать ещё раз' : 'Сгенерировать описание'}
+            {generated ? 'Сгенерировать ещё раз' : 'Сгенерировать'}
           </button>
           {generated && <button type="button" className="primary-btn" disabled={busy}
             onClick={() => dialog.current?.close()}>Готово</button>}
@@ -1210,7 +1218,7 @@ function PhotoTools({ photo, position, token, run, replace }: {
       setError('');
       try {
         if (action === 'analyze') {
-          const result = await request<unknown>('/ai/photo/analyze', token, { photoUrl: photo.url });
+          const result = await request<unknown>('/api/ai/photo/analyze', token, { photoUrl: photo.url });
           setReport(photoReport(result));
         } else {
           let photoId = photo.id ?? photo.photoId;
@@ -1220,7 +1228,7 @@ function PhotoTools({ photo, position, token, run, replace }: {
             photoId = saved?.id ?? saved?.photoId;
           }
           if (photoId == null) throw new Error('У фотографии нет ID. Сохраните анкету и откройте её снова.');
-          const result = await request<unknown>('/ai/photo/enhance', token, { photoId });
+          const result = await request<unknown>('/api/ai/photo/enhance', token, { photoId });
           const url = aiText(aiPayload(result), ['newUrl']);
           if (!url) throw new Error('Сервис не вернул улучшенное фото. Исходный снимок сохранён.');
           replace({ ...photo, id: photoId, url });
@@ -1885,8 +1893,8 @@ async function request<T>(
   body?: object,
   signal?: AbortSignal,
 ): Promise<T> {
-  const base = '/api';
-  const response = await fetch(base + path, {
+  const url = path.startsWith('/api/') ? path : '/api' + path;
+  const response = await fetch(url, {
     method: body ? 'POST' : 'GET',
     headers: {
       ...(token && { Authorization: 'Bearer ' + token }),
@@ -5596,6 +5604,7 @@ body:has(.chat-mode){overflow:hidden}
                     : registrationPhotos
                   ).map((p, i) => (
                     <PhotoTools
+                      key={p.id ?? p.photoId ?? p.url}
                       photo={p}
                       position={i + 1}
                       token={token}
