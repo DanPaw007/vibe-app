@@ -81,6 +81,20 @@ const sources: Record<string, string> = {
   google_books: 'Google Books',
   open_library: 'Open Library',
 };
+const musicChoices = ['auto', 'spotify', 'youtube_music', 'apple_music'] as const;
+type MusicPreference = (typeof musicChoices)[number];
+const musicPreferenceKey = 'vibe_preferred_music';
+const MusicPreferenceContext = React.createContext<MusicPreference>('auto');
+
+function readMusicPreference(): MusicPreference {
+  try {
+    const saved = localStorage.getItem(musicPreferenceKey);
+    return musicChoices.find((choice) => choice === saved) ?? 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
 const musicProviders = ['spotify', 'apple_music', 'youtube_music'];
 const mediaGroups = [
   { title: 'Музыка', heading: 'Мой саундтрек / На репите', icon: Headphones, providers: musicProviders },
@@ -259,6 +273,22 @@ function favoriteLink(item: Favorite) {
     case 'google_books': return 'https://books.google.com/books?q=' + title;
     case 'open_library': return 'https://openlibrary.org/search?q=' + title;
   }
+}
+
+function resolveMusicLink(item: Favorite, preferredService: MusicPreference) {
+  const music = musicProviders.includes(item.source) || item.source === 'soundcloud';
+  const service = music && preferredService !== 'auto' ? preferredService : item.source;
+  if (!music) return { service, href: favoriteLink(item) };
+
+  // Resolve only the viewer's link. Keep the saved source and URL intact.
+  const href = favoriteLink({
+    ...item,
+    source: service,
+    externalUrl: service === item.source ? item.externalUrl : undefined,
+    artist: item.subtitle?.trim() || item.artist?.trim(),
+    title: item.title?.trim() || item.name || '',
+  });
+  return { service, href };
 }
 
 function trackLink(input: string) {
@@ -532,7 +562,8 @@ function MediaCard({
   item: Favorite;
   action?: React.ReactNode;
 }) {
-  const href = !result && favoriteLink(item);
+  const preference = React.useContext(MusicPreferenceContext);
+  const { service, href } = resolveMusicLink(item, result ? 'auto' : preference);
   const image = [
     item.coverUrl,
     item.imageUrl,
@@ -558,7 +589,7 @@ function MediaCard({
         <small>
           {[
             item.subtitle || item.artist || item.author,
-            sources[item.source] || item.source,
+            sources[service] || service,
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -568,7 +599,7 @@ function MediaCard({
         )}
       </div>
       {action}
-      {href && (
+      {!result && href && (
         <a
           className="pill media-link text-xs font-medium py-1.5 px-3 w-full justify-center"
           href={href}
@@ -577,10 +608,10 @@ function MediaCard({
           onTouchStart={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
-          <ServiceMark source={item.source} />
-          {['anilist', 'jikan', 'tmdb', 'soundcloud'].includes(item.source)
+          <ServiceMark source={service} />
+          {['anilist', 'jikan', 'tmdb', 'soundcloud'].includes(service)
             ? 'Открыть на ' : 'Открыть в '}
-          {sources[item.source] || item.source}
+          {sources[service] || service}
         </a>
       )}
     </div>
@@ -3410,6 +3441,15 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [notice]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [preferredMusic, setPreferredMusic] = useState<MusicPreference>(readMusicPreference);
+  function chooseMusic(service: MusicPreference) {
+    setPreferredMusic(service);
+    try {
+      localStorage.setItem(musicPreferenceKey, service);
+    } catch {
+      setNotice('Выбор музыкального сервиса сохранён только до перезагрузки.');
+    }
+  }
   const [showPassword, reveal] = useState(false);
   const [filters, toggleFilters] = useState(false);
   const [chosen, choose] = useState<string[]>([]);
@@ -4185,6 +4225,7 @@ export default function App() {
   }, [inChat, chat?.matchId, messages[messages.length - 1]?.id]);
 
   return (
+    <MusicPreferenceContext.Provider value={preferredMusic}>
     <main
       className={`app ${inChat ? 'chat-mode' : ''} ${tab === 'overview' && !settingsOpen ? 'cinema' : ''} theme-${theme} ${!settingsOpen && (!token || tab === 'verification') ? 'split' : ''}`}
     >
@@ -4499,6 +4540,12 @@ dialog.full-photo .expand-photo{top:calc(12px + env(safe-area-inset-top))}
 .media-row img{width:48px;height:56px;object-fit:contain;border-radius:12px}
 .media-row small{display:block;margin:4px 0}
 .media-row .pill{padding:7px}
+.app .music-choice{margin:20px 0 0;min-width:0}
+.app .music-choice legend{padding:0 0 10px;font-size:15px;font-weight:600;line-height:1.35;color:var(--text)}
+.app .music-choice-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:7px}
+.app .music-choice-grid .pill{display:flex;justify-content:center;min-height:42px;width:100%;padding:7px 5px;font:inherit;font-size:13px;font-weight:500;line-height:1.25;white-space:normal;cursor:pointer}
+.app .music-choice-grid .pill[aria-pressed=true]{background:var(--panel2);border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);color:var(--text)}
+.app .music-choice-grid svg{flex:none}
 .app .media-heading{display:flex;align-items:center;gap:10px;line-height:1.2;margin:8px 0;font-weight:700}
 .app .media-heading svg{flex:none;color:var(--accent)}
 .app .media-heading small{font-weight:500;display:block;font-size:13px;margin-top:3px;color:var(--muted)}
@@ -4705,6 +4752,24 @@ body:has(.chat-mode){overflow:hidden}
                   </button>
                 ))}
               </div>
+              <fieldset className="music-choice">
+                <legend>Предпочитаемый музыкальный сервис</legend>
+                <div className="music-choice-grid">
+                  {musicChoices.map((service) => (
+                    <button
+                      key={service}
+                      type="button"
+                      className="pill"
+                      aria-pressed={preferredMusic === service}
+                      onClick={() => chooseMusic(service)}
+                    >
+                      {service === 'auto' ? <Headphones size={17} aria-hidden="true" />
+                        : <ServiceMark source={service} />}
+                      {service === 'auto' ? 'Как у автора' : sources[service]}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
             </section>
           )}
           <div hidden={settingsOpen}>
@@ -6062,6 +6127,7 @@ body:has(.chat-mode){overflow:hidden}
         </div>
       )}
     </main>
+    </MusicPreferenceContext.Provider>
   );
 }
 
