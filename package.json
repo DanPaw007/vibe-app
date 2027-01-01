@@ -5,13 +5,12 @@
     "apps/*"
   ],
   "scripts": {
-  "dev": "tsx watch src/server.ts",
-  "start": "tsx src/server.ts",
-  "dev:miniapp": "npm --workspace apps/miniapp run dev",
-  "build:miniapp": "npm --workspace apps/miniapp run build",
-  "contract:emit": "prisma contract emit"
-},
-
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "dev:miniapp": "npm --workspace apps/miniapp run dev",
+    "build:miniapp": "npm --workspace apps/miniapp run build",
+    "contract:emit": "prisma contract emit"
+  },
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
@@ -23,6 +22,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1200.0",
+    "@google/genai": "^3.12.0",
     "@prisma/orm-family-sql": "^8.0.1",
     "@prisma/orm-framework": "^8.0.1",
     "@prisma/orm-postgres": "^8.0.1",
@@ -36,7 +36,9 @@
     "file-type": "^22.4.0",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.5.0",
+    "openai": "^7.83.0",
     "pg": "^8.23.1",
+    "replicate": "^1.4.0",
     "sharp": "^0.35.6",
     "temporal-polyfill": "^1.0.9",
     "tesseract.js": "^7.0.0"

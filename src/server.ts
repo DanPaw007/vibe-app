@@ -10,6 +10,13 @@ import fs from 'node:fs';
 import multer from 'multer';
 import Tesseract from 'tesseract.js';
 import { processAndUploadUserPhoto, uploadMediaToR2 } from './services/imageStorage.js';
+import {
+  generateProfileEmbedding,
+  transcribeVoiceAnswer,
+  generateBioFromAnswers,
+  analyzeProfilePhoto,
+  enhanceProfilePhotoBuffer,
+} from './services/aiService.js';
 
 const app = express();
 app.use(cors({ origin: true, credentials: true }));
@@ -278,6 +285,17 @@ app.post('/api/profile', authMiddleware, async (req: AuthRequest, res) => {
           ...data,
         });
       }
+          // Фоновое обновление семантического вектора анкеты в Neon (не тормозит сохранение)
+          generateProfileEmbedding(data)
+          .then(async (vector) => {
+            if (!vector || !profile) return;
+            const vectorLiteral = `[${vector.join(',')}]`;
+            await db.execute(
+              `UPDATE "Profile" SET embedding = '${vectorLiteral}'::vector WHERE id = ${Number(profile.id)}` as any,
+            );
+          })
+          .catch((err) => console.error('Ошибка обновления embedding:', err));
+    
   
       const photos = await db.orm.public.Photo.where({ profileId: profile!.id }).all();
       res.json({ profile: { ...profile, photos } });
@@ -1719,6 +1737,99 @@ async function pollBotCommands() {
   setTimeout(pollBotCommands, 2000);
 }
 pollBotCommands();
+app.post(
+  '/api/ai/bio/transcribe',
+  authMiddleware,
+  uploadVideoMemory.single('audio'),
+  async (req: AuthRequest, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'Аудиофайл не передан' });
+        return;
+      }
+      const text = await transcribeVoiceAnswer(req.file.buffer, req.file.originalname);
+      res.json({ text });
+    } catch (error: any) {
+      console.error('Ошибка распознавания речи:', error);
+      res.status(500).json({ error: 'Не удалось распознать голосовое сообщение' });
+    }
+  },
+);
+
+// 2. Генерация текста «О себе» из ответов опросника
+app.post('/api/ai/bio/generate', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { answers, style } = req.body;
+    if (!Array.isArray(answers) || answers.length === 0) {
+      res.status(400).json({ error: 'Ответьте хотя бы на 1–2 вопроса' });
+      return;
+    }
+    const profile = await db.orm.public.Profile.where({ userId: req.userId! }).first();
+    const bio = await generateBioFromAnswers({
+      answers,
+      style: style || 'classic',
+      name: profile?.name,
+    });
+    res.json({ bio });
+  } catch (error: any) {
+    console.error('Ошибка генерации био:', error);
+    res.status(500).json({ error: 'Не удалось сгенерировать описание' });
+  }
+});
+
+// 3. Оценка фотографии по свету, позе, фону и эмоциям + советы (Gemini Vision)
+app.post('/api/ai/photo/analyze', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { photoUrl } = req.body;
+    if (!photoUrl) {
+      res.status(400).json({ error: 'Укажите URL фотографии' });
+      return;
+    }
+
+    const r2Base = (process.env.R2_PUBLIC_URL || '').replace(/\/$/, '');
+    const fullUrl = photoUrl.startsWith('http') ? photoUrl : `${r2Base}/${photoUrl}_original.webp`;
+
+    const analysis = await analyzeProfilePhoto(fullUrl);
+    res.json({ analysis });
+  } catch (error: any) {
+    console.error('Ошибка анализа фото:', error);
+    res.status(500).json({ error: 'Не удалось проанализировать фотографию' });
+  }
+});
+
+// 4. Автоулучшение фото (бесплатно через sharp) и сохранение новой версии в Cloudflare R2
+app.post('/api/ai/photo/enhance', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { photoId } = req.body;
+    const photo = await db.orm.public.Photo.where({ id: Number(photoId) }).first();
+    if (!photo) {
+      res.status(404).json({ error: 'Фото не найдено' });
+      return;
+    }
+
+    const r2Base = (process.env.R2_PUBLIC_URL || '').replace(/\/$/, '');
+    const sourceUrl = photo.url.startsWith('http') ? photo.url : `${r2Base}/${photo.url}_original.webp`;
+
+    // Улучшаем свет, контраст и резкость через sharp
+    const enhancedBuffer = await enhanceProfilePhotoBuffer(sourceUrl);
+
+    // Загружаем обновленный снимок в Cloudflare R2 (с нарезкой original/card/avatar)
+    const { basePath } = await processAndUploadUserPhoto(req.userId!, enhancedBuffer);
+
+    // Обновляем ссылку в базе данных
+    await db.execute(
+      db.sql.public.Photo
+        .update({ url: basePath })
+        .where((f, fns) => fns.eq(f.id, photo.id))
+        .build(),
+    );
+
+    res.json({ ok: true, newUrl: basePath });
+  } catch (error: any) {
+    console.error('Ошибка улучшения фото:', error);
+    res.status(500).json({ error: error.message || 'Не удалось улучшить фото' });
+  }
+});
 
   app.listen(PORT, () => {
     console.log(`Сервер запущен: http://localhost:${PORT}/api/health`);

@@ -4,6 +4,10 @@ const WebApp =
   (TelegramSDK as { default?: typeof TelegramSDK }).default ?? TelegramSDK;
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Search,
+  LoaderCircle,
+  Square,
+  WandSparkles,
   Headphones,
   BookOpen,
   Mic,
@@ -56,6 +60,8 @@ const API_ORIGIN = window.location.hostname.includes('workers.dev')
     };
   }
 type Profile = Extra & {
+  matchPercent?: number | string | null;
+  compatibilityScore?: number | string | null;
   distanceKm?: number | string | null;
   distance?: number | string | null;
   relationshipGoal?: string | null;
@@ -937,6 +943,328 @@ function Details({ profile: p }: { profile: Profile }) {
   );
 }
 
+const bioPrompts = [
+  'Чем ты любишь заниматься в свободное время?',
+  'Какого человека ищешь и какой вайб тебе близок?',
+  'Твой идеальный выходной или забавный факт о тебе?',
+];
+const bioStyles = ['Юмор', 'Романтика', 'Классика', 'Дерзкий'];
+type AiRun = (task: () => Promise<void>) => Promise<void>;
+
+function aiText(response: unknown, fields: string[]) {
+  if (typeof response === 'string') return response.trim();
+  if (!response || typeof response !== 'object') return '';
+  const row = response as Record<string, unknown>;
+  for (const key of fields) {
+    const value = row[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+function aiPayload(response: unknown) {
+  if (!response || typeof response !== 'object') return response;
+  const row = response as Record<string, unknown>;
+  if (row.ok === false || row.success === false || row.error)
+    throw new Error(aiText(row, ['error', 'message']) || 'Сервис ИИ недоступен.');
+  return row.data ?? row.result ?? row;
+}
+
+function aiError(error: unknown) {
+  if (error instanceof TypeError || error instanceof DOMException)
+    return 'Не удалось получить ответ. Проверьте соединение и повторите попытку.';
+  return error instanceof Error ? error.message : 'Повторите попытку позже.';
+}
+
+function BioEditor({ initial, token, run }: { initial: string; token: string; run: AiRun }) {
+  const [bio, setBio] = useState(initial);
+  const [answers, setAnswers] = useState(() => bioPrompts.map(() => ''));
+  const [style, setStyle] = useState('Классика');
+  const [generated, setGenerated] = useState(false);
+  const [error, setError] = useState('');
+  const [phase, setPhase] = useState<'idle' | 'permission' | 'recording' | 'transcribing' | 'generating'>('idle');
+  const [active, setActive] = useState(-1);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const recording = useRef<MediaRecorder | null>(null);
+  const job = useRef<AbortController | null>(null);
+  const busy = phase !== 'idle';
+
+  function cancel() {
+    job.current?.abort();
+    job.current = null;
+    const mic = recording.current;
+    recording.current = null;
+    if (mic) {
+      mic.onstop = null;
+      mic.ondataavailable = null;
+      mic.onerror = null;
+      if (mic.state !== 'inactive') mic.stop();
+      stopTracks(mic.stream);
+    }
+  }
+  useEffect(() => {
+    const pause = () => {
+      if (document.hidden && recording.current?.state === 'recording') {
+        cancel();
+        setPhase('idle');
+        setError('Запись прервана. Нажмите на микрофон, чтобы начать заново.');
+      }
+    };
+    document.addEventListener('visibilitychange', pause);
+    return () => {
+      document.removeEventListener('visibilitychange', pause);
+      cancel();
+    };
+  }, []);
+
+  function finish(task: AbortController, failure?: unknown) {
+    if (job.current !== task) return;
+    cancel();
+    setPhase('idle');
+    if (failure) {
+      if (failure instanceof BanError || (failure instanceof ApiError && [401, 403].includes(failure.status))) {
+        dialog.current?.close();
+        void run(async () => { throw failure; });
+      } else setError(aiError(failure));
+    }
+  }
+
+  async function dictate(index: number) {
+    if (recording.current?.state === 'recording' && index === active) {
+      setPhase('transcribing');
+      recording.current.stop();
+      return;
+    }
+    if (job.current) return;
+    setError('');
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined' ||
+        (MediaRecorder.isTypeSupported && !MediaRecorder.isTypeSupported('audio/webm'))) {
+      setError('Запись WebM недоступна в этом браузере. Введите ответ вручную.');
+      return;
+    }
+    const task = new AbortController();
+    job.current = task;
+    setActive(index);
+    setPhase('permission');
+    let stream: MediaStream | undefined;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (task.signal.aborted || document.hidden) {
+        stopTracks(stream);
+        finish(task);
+        return;
+      }
+      const mic = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+      recording.current = mic;
+      const chunks: Blob[] = [];
+      mic.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
+      mic.onerror = () => finish(task, new Error('Не удалось записать голос. Попробуйте ещё раз.'));
+      mic.onstop = async () => {
+        stopTracks(mic.stream);
+        if (task.signal.aborted) return;
+        recording.current = null;
+        setPhase('transcribing');
+        try {
+          if (!chunks.length) throw new Error('Запись пустая. Запишите ответ ещё раз.');
+          const form = new FormData();
+          form.append('audio', new Blob(chunks, { type: 'audio/webm' }), 'answer.webm');
+          const response = await request<unknown>('/ai/bio/transcribe', token, form, task.signal);
+          if (task.signal.aborted) return;
+          const text = aiText(aiPayload(response), ['text', 'transcript', 'transcription']);
+          if (!text) throw new Error('Не удалось распознать речь. Попробуйте ещё раз.');
+          setAnswers((old) => old.map((a, i) => i === index ? [a.trim(), text].filter(Boolean).join(' ') : a));
+          finish(task);
+        } catch (e) { finish(task, e); }
+      };
+      mic.start();
+      setPhase('recording');
+    } catch {
+      stopTracks(stream);
+      finish(task, new Error('Микрофон недоступен. Проверьте разрешение или введите ответ вручную.'));
+    }
+  }
+
+  async function generate() {
+    if (job.current) return;
+    const task = new AbortController();
+    job.current = task;
+    setError('');
+    setPhase('generating');
+    try {
+      const result = await request<unknown>('/ai/bio/generate', token, {
+        answers: answers.map((a) => a.trim()), style,
+      }, task.signal);
+      if (task.signal.aborted) return;
+      const text = aiText(aiPayload(result), ['bio', 'text', 'description', 'generatedBio']);
+      if (!text) throw new Error('Описание не получено. Попробуйте ещё раз.');
+      setBio(text);
+      setGenerated(true);
+      finish(task);
+    } catch (e) { finish(task, e); }
+  }
+
+  return (
+    <div className="ai-stack">
+      <div className="ai-line">
+        <label htmlFor="profile-bio">О себе</label>
+        <button type="button" className="pill ai-trigger" onClick={() => {
+          setError('');
+          dialog.current?.showModal();
+        }}><Sparkles size={16} /> Написать с ИИ</button>
+      </div>
+      <textarea id="profile-bio" autoComplete="off" className="resize-none" name="bio"
+        placeholder="Чем увлекаетесь? О чём любите говорить?"
+        value={bio} onChange={(e) => setBio(e.target.value)} />
+      <dialog ref={dialog} className="ai-dialog" aria-labelledby="ai-title"
+        onClose={() => { cancel(); setPhase('idle'); }}>
+        <div className="ai-stack">
+          <div className="ai-line">
+            <h2 id="ai-title"><Sparkles size={20} /> О себе с ИИ</h2>
+            <button type="button" aria-label="Закрыть" className="pill ai-mic"
+              onClick={() => dialog.current?.close()}><X size={18} /></button>
+          </div>
+          <small>Напишите или продиктуйте ответы. После остановки записи аудио отправится на распознавание.</small>
+          {bioPrompts.map((prompt, i) => {
+            const listening = active === i && phase === 'recording';
+            return (
+              <div className="ai-answer" key={prompt}>
+                <label htmlFor={'ai-answer-' + i}>{prompt}</label>
+                <textarea autoComplete="off" id={'ai-answer-' + i} rows={2}
+                  className="resize-none" placeholder="Ваш ответ" value={answers[i]}
+                  readOnly={phase === 'generating' || (busy && active === i)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setAnswers((old) => old.map((a, j) => i === j ? value : a));
+                  }} />
+                <button type="button" className="pill ai-mic" aria-pressed={listening}
+                  aria-label={(listening ? 'Остановить запись' : 'Записать ответ') + ' ' + (i + 1)}
+                  disabled={busy && !listening} onClick={() => void dictate(i)}>
+                  {listening ? <Square size={16} fill="currentColor" /> : <Mic size={18} />}
+                </button>
+              </div>
+            );
+          })}
+          <div className="tags" role="group" aria-label="Стиль описания">
+            {bioStyles.map((s) => <button key={s} type="button" disabled={busy}
+              aria-pressed={s === style} onClick={() => setStyle(s)}>{s}</button>)}
+          </div>
+          {busy && <small role="status">{phase === 'permission' ? 'Разрешите доступ к микрофону…'
+            : phase === 'recording' ? 'Идёт запись. Нажмите на квадрат, чтобы остановить.'
+            : phase === 'transcribing' ? 'Распознаём речь…' : 'Пишем описание…'}</small>}
+          {error && <small role="alert">{error}</small>}
+          {generated && <p className="ai-result" aria-live="polite">{bio}</p>}
+          <button type="button" className={generated ? 'pill' : 'primary-btn'}
+            disabled={busy || !answers.some((a) => a.trim())} onClick={() => void generate()}>
+            {generated ? 'Сгенерировать ещё раз' : 'Сгенерировать описание'}
+          </button>
+          {generated && <button type="button" className="primary-btn" disabled={busy}
+            onClick={() => dialog.current?.close()}>Готово</button>}
+        </div>
+      </dialog>
+    </div>
+  );
+}
+
+function aiNumber(value: unknown, max: number) {
+  const number = typeof value === 'string' && value.trim()
+    ? Number(value.trim().replace(/%$/, '').replace(',', '.')) : value;
+  return typeof number === 'number' && Number.isFinite(number) && number >= 0 && number <= max
+    ? number : null;
+}
+
+function photoReport(response: unknown) {
+  const payload = aiPayload(response);
+  if (!payload || typeof payload !== 'object') throw new Error('Нет данных для разбора фотографии.');
+  const root = payload as Record<string, unknown>;
+  const nested = root.analysis ?? root.details ?? root.breakdown;
+  const data = nested && typeof nested === 'object' ? { ...root, ...nested } : root;
+  const score = aiNumber(data.score ?? data.rating ?? data.overallScore, 10);
+  const fields = [
+    ['Свет', aiText(data, ['lighting', 'light'])],
+    ['Поза', aiText(data, ['pose', 'posture'])],
+    ['Фон', aiText(data, ['background'])],
+    ['Эмоции', aiText(data, ['emotions', 'emotion', 'expression', 'facialExpression'])],
+  ].filter(([, value]) => value);
+  const raw = data.tips ?? data.suggestions ?? data.recommendations ?? data.advice;
+  const tips = (Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split('\n') : [])
+    .map((t) => aiText(t, ['text', 'tip', 'description'])).filter(Boolean).slice(0, 3);
+  if (score === null && !tips.length && !fields.length) throw new Error('Сервис не вернул разбор. Попробуйте ещё раз.');
+  return { score, fields, tips };
+}
+
+function PhotoTools({ photo, position, token, run, replace }: {
+  photo: Photo;
+  position: number;
+  token: string;
+  run: AiRun;
+  replace: (value: Photo) => void;
+}) {
+  const [pending, setPending] = useState<'analyze' | 'enhance' | null>(null);
+  const [report, setReport] = useState<ReturnType<typeof photoReport> | null>(null);
+  const [error, setError] = useState('');
+  function perform(action: 'analyze' | 'enhance') {
+    if (pending) return;
+    if (action === 'analyze' && report) { setReport(null); return; }
+    void run(async () => {
+      setPending(action);
+      setError('');
+      try {
+        if (action === 'analyze') {
+          const result = await request<unknown>('/ai/photo/analyze', token, { photoUrl: photo.url });
+          setReport(photoReport(result));
+        } else {
+          let photoId = photo.id ?? photo.photoId;
+          if (photoId == null) {
+            const data = await request<{ profile: Profile }>('/profile/me', token);
+            const saved = data.profile?.photos?.find((p) => p.url === photo.url);
+            photoId = saved?.id ?? saved?.photoId;
+          }
+          if (photoId == null) throw new Error('У фотографии нет ID. Сохраните анкету и откройте её снова.');
+          const result = await request<unknown>('/ai/photo/enhance', token, { photoId });
+          const url = aiText(aiPayload(result), ['newUrl']);
+          if (!url) throw new Error('Сервис не вернул улучшенное фото. Исходный снимок сохранён.');
+          replace({ ...photo, id: photoId, url });
+          setReport(null);
+        }
+      } catch (e) {
+        if (e instanceof BanError || (e instanceof ApiError && [401, 403].includes(e.status))) throw e;
+        setError(aiError(e));
+      } finally { setPending(null); }
+    });
+  }
+  return (
+    <section className="ai-photo ai-stack" aria-label={'Фото ' + position} aria-busy={!!pending}>
+      <FitPhoto frame="edit-photo" src={resolvePhotoUrl(photo.url, 'original')} alt={'Фото ' + position} />
+      <div className="ai-tools">
+        <button type="button" className="pill" disabled={!!pending} aria-expanded={!!report}
+          onClick={() => perform('analyze')}>
+          {pending === 'analyze' ? <LoaderCircle className="ai-spin" size={15} /> : <Search size={15} />}
+          {pending === 'analyze' ? 'Анализ…' : report ? 'Скрыть' : 'Советы ИИ'}
+        </button>
+        <button type="button" className="pill" disabled={!!pending} onClick={() => perform('enhance')}>
+          {pending === 'enhance' ? <LoaderCircle className="ai-spin" size={15} /> : <WandSparkles size={15} />}
+          {pending === 'enhance' ? 'Улучшаем…' : 'Улучшить'}
+        </button>
+      </div>
+      {error && <small role="alert">{error}</small>}
+      {report && <div className="ai-report" aria-live="polite">
+        <div className="ai-line"><b>Разбор фото</b>
+          {report.score !== null && <strong>{report.score} / 10</strong>}
+        </div>
+        {report.fields.map(([label, value]) => <p key={label}><b>{label}</b> {value}</p>)}
+        {!!report.tips.length && <><b>Что улучшить</b>
+          <ol>{report.tips.map((tip, i) => <li key={i}>{tip}</li>)}</ol></>}
+      </div>}
+    </section>
+  );
+}
+
+function CompatibilityBadge({ profile }: { profile: Profile }) {
+  const percent = aiNumber(profile.matchPercent, 100) ?? aiNumber(profile.compatibilityScore, 100);
+  if (percent === null) return null;
+  return <span className="ai-match"><Sparkles size={14} /> Совместимость {percent}%</span>;
+}
+
 function stopTracks(stream?: MediaStream) {
   stream?.getTracks().forEach((t) => t.stop());
 }
@@ -1607,7 +1935,7 @@ const themes: { id: Theme; label: string; note: string }[] = [
   { id: 'neon', label: 'Neon', note: 'Яркий и энергичный' },
   { id: 'lavender', label: 'Lavender', note: 'Мягкий фиолетовый' },
 ];
-type Photo = { url: string; isAdultOnly?: boolean; isSensitive?: boolean };
+type Photo = { id?: EventId; photoId?: EventId; url: string; isAdultOnly?: boolean; isSensitive?: boolean };
 type PhotoPolicy = {
   allowed: boolean;
   sensitiveMode: boolean;
@@ -3825,11 +4153,13 @@ export default function App() {
       profile?: Profile;
       photo?: Photo;
       photos?: Photo[];
+      id?: EventId;
+      photoId?: EventId;
       url?: string;
     }>('/profile/photos', token, data);
 
     const photo =
-      response.photo ?? (response.url ? { url: response.url } : null);
+      response.photo ?? (response.url ? { url: response.url, id: response.photoId ?? response.id } : null);
     const reported = response.profile?.photos ?? response.photos;
     const photos =
       Array.isArray(reported) && reported.length
@@ -3840,8 +4170,12 @@ export default function App() {
               ...((await request<{ profile: Profile }>('/profile/me', token))
                 .profile.photos ?? []),
             ];
-    if (photo && !photos.some((item) => item.url === photo.url))
-      photos.push(photo);
+    if (photo) {
+      const match = photos.findIndex((item) => item.url === photo.url);
+      const id = photo.id ?? photo.photoId ?? response.photoId ?? response.id;
+      if (match < 0) photos.push({ ...photo, id });
+      else if (id != null && photos[match].id == null) photos[match] = { ...photos[match], id };
+    }
     if (
       !photos.some(
         (item) =>
@@ -4611,6 +4945,39 @@ body:has(.chat-mode){overflow:hidden}
 
 .app .height-control input[type=range]{width:100%;padding:0;accent-color:var(--accent);height:32px;cursor:pointer;color-scheme:dark}
 .height-control output{font-weight:700;color:var(--accent)}
+.app .ai-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.app .ai-line,.app .ai-dialog h2,.app .ai-match{display:flex;align-items:center;gap:8px}
+.app .ai-line{justify-content:space-between;flex-wrap:wrap}
+.app .ai-trigger,.app .ai-photo .pill,.app .ai-dialog .pill{justify-content:center;min-height:38px;padding:8px 12px;font-size:13px;font-weight:600}
+.app .ai-trigger,.app .ai-report strong{background:color-mix(in srgb,var(--accent) 15%,var(--panel));border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line))}
+.app dialog.ai-dialog{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(92vw,490px);max-width:92vw;max-height:88dvh;overflow:auto;overscroll-behavior:contain;padding:clamp(14px,4vw,24px);border:1px solid var(--line);border-radius:24px;color:var(--text);background:var(--panel);box-shadow:0 24px 84px #0006;backdrop-filter:blur(24px)}
+.app .ai-dialog::backdrop{background:#070812b8;backdrop-filter:blur(7px)}
+.app .ai-dialog h2{margin:0;font-size:20px}
+.app .ai-dialog small{font-size:13px;color:var(--muted);line-height:1.45}
+.app .ai-answer{display:grid;grid-template-columns:minmax(0,1fr) 40px;gap:7px;align-items:center}
+.app .ai-answer label{grid-column:1/-1;line-height:1.35}
+.app .ai-answer textarea,.app #profile-bio{width:100%;margin:0;resize:none;padding:11px 12px;border:1px solid var(--line);border-radius:15px;background:var(--panel2);color:var(--text)}
+.app .ai-answer textarea{height:66px;min-height:66px}
+.app .ai-dialog .ai-mic{width:40px;height:40px;border-radius:50%;padding:0}
+.app .ai-dialog .ai-mic[aria-pressed=true]{background:#c82650;color:white}
+.app .ai-stack button:disabled{opacity:.6;cursor:default}
+.app .ai-stack [role=alert]{color:var(--text);border-left:3px solid #ee6f87;padding-left:9px}
+.app .ai-result,.app .ai-report{background:var(--panel2);margin:0;padding:13px;border-radius:16px;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap}
+.app .ai-photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px;align-items:start}
+.app .ai-photos:empty{display:none}
+.app .ai-photo{border-radius:20px;padding:10px;background:var(--panel2);border:1px solid var(--line);gap:9px}
+.app .ai-photo .fit-photo.edit-photo{width:100%;height:clamp(155px,26dvh,240px)}
+.app .ai-tools{display:flex;gap:6px;flex-wrap:wrap}
+.app .ai-photo .pill{flex:1 0 96px;padding:6px 4px;gap:4px;font-size:12px}
+.app .ai-report{font-size:13px}
+.app .ai-report strong{border-radius:12px;padding:3px 8px}
+.app .ai-report ol{padding-left:19px;margin:6px 0 0;list-style:decimal}
+.app .ai-report li+li{margin-top:5px}
+.app .ai-spin{animation:ai-rotate 1s linear infinite}
+@keyframes ai-rotate{to{transform:rotate(360deg)}}
+.app .ai-candidate{position:relative}
+.app .ai-match{position:absolute;top:26px;left:12px;z-index:3;pointer-events:none;background:#151529d9;backdrop-filter:blur(12px);border:1px solid #ffffff38;border-radius:18px;color:white;font-size:12px;font-weight:600;padding:7px 10px;gap:5px}
+.app .ai-match svg{color:#cdb4ff}
 .app .profile-editor,.app .likes-panel{grid-template-columns:minmax(0,1fr)}
 .app .likes-list{display:flex;flex-direction:column;gap:12px;min-width:0}
 .app .likes-list .like-card{flex:none}
@@ -5196,19 +5563,7 @@ body:has(.chat-mode){overflow:hidden}
                   ]}
                 />
                 <CityField initial={me?.city || ''} />
-                <label className="profile-field">
-                  <span className="text-xs font-medium uppercase tracking-wider opacity-70">
-                    О себе
-                  </span>
-
-                  <textarea autoComplete="off"
-                    className="resize-none"
-                    style={{ resize: 'none' }}
-                    name="bio"
-                    placeholder="Чем увлекаетесь? О чём любите говорить?"
-                    defaultValue={me?.bio || ''}
-                  />
-                </label>
+                <BioEditor initial={me?.bio || ''} token={token} run={run} />
                 <b>Интересы</b>
                 <small className="tag-hint" aria-live="polite">
                   Выбрано: {chosen.length} (минимум 3)
@@ -5235,16 +5590,26 @@ body:has(.chat-mode){overflow:hidden}
                 <ExtendedFields initial={me} />
                 <b>Фотографии</b>
 
-                <div style={{ display: 'flex', gap: 8, overflowX: 'auto' }}>
+                <div className="ai-photos">
                   {(me
                     ? visiblePhotos(me, Math.min(me.age, Number(age)))
                     : registrationPhotos
                   ).map((p, i) => (
-                    <FitPhoto
-                      key={p.url + i}
-                      frame="edit-photo"
-                      src={resolvePhotoUrl(p.url, 'original')}
-                      alt={'Фото ' + (i + 1)}
+                    <PhotoTools
+                      photo={p}
+                      position={i + 1}
+                      token={token}
+                      run={run}
+                      replace={(updated) => {
+                        const apply = (photos: Photo[]) => photos.map((photo) =>
+                          photo === p || (p.id != null && photo.id === p.id && photo.url === p.url)
+                            ? updated : photo,
+                        );
+                        if (me) setMe((current) => current?.userId === me.userId
+                          ? { ...current, photos: apply(current.photos ?? []) } : current);
+                        else setRegistrationPhotos(apply);
+                        setNotice('Фото улучшено');
+                      }}
                     />
                   ))}
                 </div>
@@ -6153,11 +6518,12 @@ function ProfileBody({
     <>
       {' '}
       <div
-        className={open ? 'profile-link' : ''}
+        className={open ? 'profile-link ai-candidate' : ''}
         onClick={(e) => {
           if (!(e.target as HTMLElement).closest('button')) open?.();
         }}
       >
+        {open && <CompatibilityBadge profile={current} />}
         <Gallery expandable={!open} policy={policy} profile={current} age={viewerAge} />
       </div>
       <div
