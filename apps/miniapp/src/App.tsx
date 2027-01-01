@@ -1116,7 +1116,7 @@ function BioEditor({ initial, token, run }: { initial: string; token: string; ru
         <button type="button" className="pill ai-trigger" onClick={() => {
           setError('');
           dialog.current?.showModal();
-        }}><Sparkles size={16} /> Написать с ИИ</button>
+        }}><Sparkles size={16} /> Помощь от ИИ</button>
       </div>
       <textarea id="profile-bio" autoComplete="off" className="resize-none" name="bio"
         placeholder="Чем увлекаетесь? О чём любите говорить?"
@@ -5604,7 +5604,6 @@ body:has(.chat-mode){overflow:hidden}
                     : registrationPhotos
                   ).map((p, i) => (
                     <PhotoTools
-                      key={p.id ?? p.photoId ?? p.url}
                       photo={p}
                       position={i + 1}
                       token={token}
