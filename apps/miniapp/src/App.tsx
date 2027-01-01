@@ -4,6 +4,8 @@ const WebApp =
   (TelegramSDK as { default?: typeof TelegramSDK }).default ?? TelegramSDK;
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Headphones,
+  BookOpen,
   Mic,
   Pencil,
   Navigation,
@@ -54,6 +56,9 @@ const API_ORIGIN = window.location.hostname.includes('workers.dev')
     };
   }
 type Profile = Extra & {
+  distanceKm?: number | string | null;
+  distance?: number | string | null;
+  relationshipGoal?: string | null;
   userId: number;
   name: string;
   age: number;
@@ -68,6 +73,7 @@ type Profile = Extra & {
 const sources: Record<string, string> = {
   apple_music: 'Apple Music',
   spotify: 'Spotify',
+  soundcloud: 'SoundCloud',
   youtube_music: 'YouTube Music',
   anilist: 'AniList',
   jikan: 'Jikan',
@@ -77,15 +83,16 @@ const sources: Record<string, string> = {
 };
 const musicProviders = ['spotify', 'apple_music', 'youtube_music'];
 const mediaGroups = [
-  { title: 'Музыка', providers: musicProviders },
-  { title: 'Фильмы и сериалы', providers: ['tmdb'] },
-  { title: 'Аниме', providers: ['anilist', 'jikan'] },
-  { title: 'Книги', providers: ['google_books', 'open_library'] },
+  { title: 'Музыка', heading: 'Мой саундтрек / На репите', icon: Headphones, providers: musicProviders },
+  { title: 'Фильмы и сериалы', heading: 'Кинозал / Что смотрю', icon: Clapperboard, providers: ['tmdb'] },
+  { title: 'Аниме', heading: 'Аниме-полка / Любимые тайтлы', icon: Sparkles, providers: ['anilist', 'jikan'] },
+  { title: 'Книги', heading: 'Книжная полка / Сейчас читаю', icon: BookOpen, providers: ['google_books', 'open_library'] },
 ];
 function mediaGroup(source: string) {
   const key = String(source || '')
     .toLowerCase()
     .replace(/[^a-z]/g, '');
+  if (key === 'soundcloud') return mediaGroups[0];
   return mediaGroups.find((group) =>
     group.providers.some((id) => id.replaceAll('_', '') === key),
   );
@@ -245,6 +252,7 @@ function favoriteLink(item: Favorite) {
     case 'spotify': return 'https://open.spotify.com/search/' + song;
     case 'youtube_music': return 'https://music.youtube.com/search?q=' + song;
     case 'apple_music': return 'https://music.apple.com/ru/search?term=' + song;
+    case 'soundcloud': return 'https://soundcloud.com/search/sounds?q=' + song;
     case 'tmdb': return 'https://www.themoviedb.org/search?query=' + title;
     case 'anilist': return 'https://anilist.co/search/anime?search=' + title;
     case 'jikan': return 'https://myanimelist.net/anime.php?q=' + title;
@@ -253,9 +261,68 @@ function favoriteLink(item: Favorite) {
   }
 }
 
+function trackLink(input: string) {
+  try {
+    const url = new URL(input.trim());
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port) return;
+    const host = url.hostname.replace(/^www\./, '');
+    const parts = url.pathname.split('/').filter(Boolean);
+    let source: string, endpoint: string, externalUrl: string;
+    if (['spotify.com', 'open.spotify.com'].includes(host)) {
+      const id = url.pathname.match(/^\/(?:intl-[\w-]+\/)?(?:embed\/)?track\/([a-zA-Z0-9]+)\/?$/)?.[1];
+      if (!id) return;
+      source = 'spotify';
+      endpoint = 'https://open.spotify.com/oembed';
+      externalUrl = 'https://open.spotify.com/track/' + id;
+    } else if (['youtu.be', 'youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(host)) {
+      const id = host === 'youtu.be' ? parts[0]
+        : ['embed', 'shorts', 'live'].includes(parts[0]) ? parts[1] : url.searchParams.get('v');
+      if (!id || !/^[\w-]+$/.test(id)) return;
+      source = 'youtube_music';
+      endpoint = 'https://www.youtube.com/oembed';
+      externalUrl = 'https://www.youtube.com/watch?v=' + id;
+    } else if (['soundcloud.com', 'm.soundcloud.com', 'on.soundcloud.com'].includes(host) && parts.length) {
+      source = 'soundcloud';
+      endpoint = 'https://soundcloud.com/oembed';
+      externalUrl = 'https://' + (host === 'm.soundcloud.com' ? 'soundcloud.com' : host) + url.pathname;
+    } else return;
+    return {
+      source, externalUrl,
+      externalId: externalUrl,
+      endpoint: endpoint + '?format=json&url=' + encodeURIComponent(externalUrl),
+    };
+  } catch {
+    return;
+  }
+}
+
+function LinkedTrack({ item, added, add }: {
+  item: Favorite;
+  added: boolean;
+  add: (value: Favorite) => void;
+}) {
+  const [title, rename] = useState(item.title);
+  const [artist, credit] = useState(item.artist || '');
+  const value = { ...item, title: title.trim(), artist: artist.trim(), subtitle: artist.trim() };
+  return (
+    <div className="fields">
+      {!item.title && <input autoComplete="off" placeholder="Название трека"
+        aria-label="Название трека" value={title} onChange={(e) => rename(e.target.value)} />}
+      {!item.artist && <input autoComplete="off" placeholder="Исполнитель (необязательно)"
+        aria-label="Исполнитель" value={artist} onChange={(e) => credit(e.target.value)} />}
+      <MediaCard item={value} result action={
+        <button type="button" className="pill" disabled={added || !value.title}
+          onClick={() => add(value)}>
+          {added ? 'Добавлено' : 'Добавить'}
+        </button>
+      } />
+    </div>
+  );
+}
+
 function manualTrack(source: string, query: string): Favorite | null {
   const title = query.trim();
-  if (!title || !musicProviders.includes(source)) return null;
+  if (!title || /^https?:\/\//i.test(title) || !musicProviders.includes(source)) return null;
   const item = { source, title, externalId: 'manual:' + title.toLowerCase() };
   return { ...item, externalUrl: favoriteLink(item) };
 }
@@ -271,6 +338,36 @@ async function searchFavorites(
     const response = await fetch(url, { ...init, signal, credentials: 'omit' });
     if (!response.ok) throw new Error(String(response.status));
     return response.json();
+  }
+
+  if (musicProviders.includes(source) && /^https?:\/\//i.test(query.trim())) {
+    const link = trackLink(query);
+    if (!link) return [];
+    const data = await get<{
+      title?: string;
+      author_name?: string;
+      thumbnail_url?: string;
+    }>(link.endpoint);
+    let title = data.title?.trim() || '';
+    if (!title) throw new Error('oEmbed');
+    let artist = data.author_name?.trim() || '';
+    const credit = title.match(/^(.+?)\s+[-–]\s+song (?:and lyrics )?by (.+?)(?: \| Spotify)?$/i);
+    if (link.source === 'spotify' && credit) {
+      title = credit[1];
+      artist ||= credit[2];
+    }
+    if (link.source === 'soundcloud' && artist && title.endsWith(' by ' + artist)) {
+      title = title.slice(0, -artist.length - 4);
+    }
+    const parts = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+    if (!artist && parts) {
+      artist = parts[1];
+      title = parts[2];
+    }
+    return [{
+      source: link.source, externalUrl: link.externalUrl, externalId: link.externalId,
+      title, artist, subtitle: artist, coverUrl: mediaLink(data.thumbnail_url),
+    }];
   }
 
   let items: Favorite[];
@@ -393,14 +490,49 @@ async function searchFavorites(
     .map((item) => ({ ...item, externalUrl: favoriteLink(item) }));
 }
 
+function MediaHeading({ source }: { source: string }) {
+  const group = mediaGroup(source);
+  if (!group) return null;
+  const Icon = group.icon;
+  const [title, subtitle] = group.heading.split(' / ');
+  return <h2 className="media-heading" aria-label={group.heading}>
+    <Icon size={22} aria-hidden="true" />
+    <span>{title}<small>{subtitle}</small></span>
+  </h2>;
+}
+
+// Inline paths from Simple Icons (CC0), plus compact service marks.
+const mediaMarks: Record<string, [string, string]> = {
+  spotify: ['#1ED760', 'M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z'],
+  youtube_music: ['#FF0033', 'M12 0C5.376 0 0 5.376 0 12s5.376 12 12 12 12-5.376 12-12S18.624 0 12 0zm0 19.104c-3.924 0-7.104-3.18-7.104-7.104S8.076 4.896 12 4.896s7.104 3.18 7.104 7.104-3.18 7.104-7.104 7.104zm0-13.332c-3.432 0-6.228 2.796-6.228 6.228S8.568 18.228 12 18.228s6.228-2.796 6.228-6.228S15.432 5.772 12 5.772zM9.684 15.54V8.46L15.816 12l-6.132 3.54z'],
+  apple_music: ['#FA354F', 'M23.994 6.124a9.23 9.23 0 00-.24-2.19c-.317-1.31-1.062-2.31-2.18-3.043a5.022 5.022 0 00-1.877-.726 10.496 10.496 0 00-1.564-.15c-.04-.003-.083-.01-.124-.013H5.986c-.152.01-.303.017-.455.026-.747.043-1.49.123-2.193.4-1.336.53-2.3 1.452-2.865 2.78-.192.448-.292.925-.363 1.408-.056.392-.088.785-.1 1.18 0 .032-.007.062-.01.093v12.223c.01.14.017.283.027.424.05.815.154 1.624.497 2.373.65 1.42 1.738 2.353 3.234 2.801.42.127.856.187 1.293.228.555.053 1.11.06 1.667.06h11.03a12.5 12.5 0 001.57-.1c.822-.106 1.596-.35 2.295-.81a5.046 5.046 0 001.88-2.207c.186-.42.293-.87.37-1.324.113-.675.138-1.358.137-2.04-.002-3.8 0-7.595-.003-11.393zm-6.423 3.99v5.712c0 .417-.058.827-.244 1.206-.29.59-.76.962-1.388 1.14-.35.1-.706.157-1.07.173-.95.045-1.773-.6-1.943-1.536a1.88 1.88 0 011.038-2.022c.323-.16.67-.25 1.018-.324.378-.082.758-.153 1.134-.24.274-.063.457-.23.51-.516a.904.904 0 00.02-.193c0-1.815 0-3.63-.002-5.443a.725.725 0 00-.026-.185c-.04-.15-.15-.243-.304-.234-.16.01-.318.035-.475.066-.76.15-1.52.303-2.28.456l-2.325.47-1.374.278c-.016.003-.032.01-.048.013-.277.077-.377.203-.39.49-.002.042 0 .086 0 .13-.002 2.602 0 5.204-.003 7.805 0 .42-.047.836-.215 1.227-.278.64-.77 1.04-1.434 1.233-.35.1-.71.16-1.075.172-.96.036-1.755-.6-1.92-1.544-.14-.812.23-1.685 1.154-2.075.357-.15.73-.232 1.108-.31.287-.06.575-.116.86-.177.383-.083.583-.323.6-.714v-.15c0-2.96 0-5.922.002-8.882 0-.123.013-.25.042-.37.07-.285.273-.448.546-.518.255-.066.515-.112.774-.165.733-.15 1.466-.296 2.2-.444l2.27-.46c.67-.134 1.34-.27 2.01-.403.22-.043.442-.088.663-.106.31-.025.523.17.554.482.008.073.012.148.012.223.002 1.91.002 3.822 0 5.732z'],
+  soundcloud: ['#FF6600', 'M23.999 14.165c-.052 1.796-1.612 3.169-3.4 3.169h-8.18a.68.68 0 0 1-.675-.683V7.862a.747.747 0 0 1 .452-.724s.75-.513 2.333-.513a5.364 5.364 0 0 1 2.763.755 5.433 5.433 0 0 1 2.57 3.54c.282-.08.574-.121.868-.12.884 0 1.73.358 2.347.992s.948 1.49.922 2.373ZM10.721 8.421c.247 2.98.427 5.697 0 8.672a.264.264 0 0 1-.53 0c-.395-2.946-.22-5.718 0-8.672a.264.264 0 0 1 .53 0ZM9.072 9.448c.285 2.659.37 4.986-.006 7.655a.277.277 0 0 1-.55 0c-.331-2.63-.256-5.02 0-7.655a.277.277 0 0 1 .556 0Zm-1.663-.257c.27 2.726.39 5.171 0 7.904a.266.266 0 0 1-.532 0c-.38-2.69-.257-5.21 0-7.904a.266.266 0 0 1 .532 0Zm-1.647.77a26.108 26.108 0 0 1-.008 7.147.272.272 0 0 1-.542 0 27.955 27.955 0 0 1 0-7.147.275.275 0 0 1 .55 0Zm-1.67 1.769c.421 1.865.228 3.5-.029 5.388a.257.257 0 0 1-.514 0c-.21-1.858-.398-3.549 0-5.389a.272.272 0 0 1 .543 0Zm-1.655-.273c.388 1.897.26 3.508-.01 5.412-.026.28-.514.283-.54 0-.244-1.878-.347-3.54-.01-5.412a.283.283 0 0 1 .56 0Zm-1.668.911c.4 1.268.257 2.292-.026 3.572a.257.257 0 0 1-.514 0c-.241-1.262-.354-2.312-.023-3.572a.283.283 0 0 1 .563 0Z'],
+  tmdb: ['#12CDB4', 'M6.62 12a2.291 2.291 0 0 1 2.292-2.295h-.013A2.291 2.291 0 0 1 11.189 12a2.291 2.291 0 0 1-2.29 2.291h.013A2.291 2.291 0 0 1 6.62 12zm10.72-4.062h4.266a2.291 2.291 0 0 0 2.29-2.291 2.291 2.291 0 0 0-2.29-2.296H17.34a2.291 2.291 0 0 0-2.291 2.296 2.291 2.291 0 0 0 2.29 2.29zM2.688 20.645h8.285a2.291 2.291 0 0 0 2.291-2.292 2.291 2.291 0 0 0-2.29-2.295H2.687a2.291 2.291 0 0 0-2.291 2.295 2.291 2.291 0 0 0 2.29 2.292zm10.881-6.354h.81l1.894-4.586H15.19l-1.154 3.008h-.013l-1.135-3.008h-1.154zm4.208 0h1.011V9.705h-1.011zm2.878 0h3.235v-.93h-2.223v-.933h1.99v-.934h-1.99v-.855h2.107v-.934h-3.112zM1.31 7.941h1.01V4.247h1.31v-.895H0v.895h1.31zm3.747 0h1.011V5.959h1.958v1.984h1.011v-4.59h-1.01v1.711H6.061V3.351H5.057zm5.348 0h3.242v-.933H11.41v-.934h1.99v-.933h-1.99v-.856h2.107v-.934h-3.112zM.162 14.296h1.005v-3.52h.013l1.167 3.52h.765l1.206-3.52h.013v3.52h1.011v-4.59H3.82L2.755 12.7h-.013L1.686 9.705H.156zm14.534 6.353h1.641a3.188 3.188 0 0 0 .98-.149 2.531 2.531 0 0 0 .824-.437 2.123 2.123 0 0 0 .567-.713 2.193 2.193 0 0 0 .223-.983 2.399 2.399 0 0 0-.218-1.07 1.958 1.958 0 0 0-.586-.716 2.405 2.405 0 0 0-.873-.392 4.349 4.349 0 0 0-1.046-.13h-1.519zm1.013-3.656h.596a2.26 2.26 0 0 1 .606.08 1.514 1.514 0 0 1 .503.244 1.167 1.167 0 0 1 .34.412 1.28 1.28 0 0 1 .13.587 1.546 1.546 0 0 1-.13.658 1.127 1.127 0 0 1-.347.433 1.41 1.41 0 0 1-.518.238 2.797 2.797 0 0 1-.649.07h-.538zm4.686 3.656h1.88a2.997 2.997 0 0 0 .613-.064 1.735 1.735 0 0 0 .554-.214 1.221 1.221 0 0 0 .402-.39 1.105 1.105 0 0 0 .155-.606 1.188 1.188 0 0 0-.071-.415 1.01 1.01 0 0 0-.204-.34 1.087 1.087 0 0 0-.317-.24 1.297 1.297 0 0 0-.413-.13v-.012a1.203 1.203 0 0 0 .575-.366.962.962 0 0 0 .216-.648 1.081 1.081 0 0 0-.149-.603 1.022 1.022 0 0 0-.389-.354 1.673 1.673 0 0 0-.54-.169 4.463 4.463 0 0 0-.6-.041h-1.712zm1.011-3.734h.687a1.4 1.4 0 0 1 .24.022.748.748 0 0 1 .22.075.432.432 0 0 1 .16.147.418.418 0 0 1 .061.236.47.47 0 0 1-.055.233.433.433 0 0 1-.146.156.62.62 0 0 1-.204.084 1.058 1.058 0 0 1-.23.026h-.745zm0 1.835h.765a1.96 1.96 0 0 1 .266.02 1.015 1.015 0 0 1 .26.07.519.519 0 0 1 .204.152.406.406 0 0 1 .08.26.481.481 0 0 1-.06.253.519.519 0 0 1-.16.168.62.62 0 0 1-.217.09 1.155 1.155 0 0 1-.237.027H21.4z'],
+  anilist: ['#02A9FF', 'M24 17.53v2.421c0 .71-.391 1.101-1.1 1.101h-5l-.057-.165L11.84 3.736c.106-.502.46-.788 1.053-.788h2.422c.71 0 1.1.391 1.1 1.1v12.38H22.9c.71 0 1.1.392 1.1 1.101zM11.034 2.947l6.337 18.104h-4.918l-1.052-3.131H6.019l-1.077 3.131H0L6.361 2.948h4.673zm-.66 10.96-1.69-5.014-1.541 5.015h3.23z'],
+  jikan: ['#497DEB', 'M12 0a12 12 0 1 0 0 24 12 12 0 0 0 0-24ZM8 5h9v9a5.5 5.5 0 0 1-11 0h3a2.5 2.5 0 0 0 5 0V8H8Z'],
+  open_library: ['#B78648', 'M1 4q6-2 10 2v15q-4-4-10-2zm22 0q-6-2-10 2v15q4-4 10-2Z'],
+};
+function ServiceMark({ source }: { source: string }) {
+  const mark = mediaMarks[source];
+  return <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+    {mark ? <path fill={mark[0]} fillRule="evenodd" d={mark[1]} /> :
+      <><path fill="#4285F4" d="M3 2h13v20H3z" /><path fill="#85C6FF" d="M7 2l15 10L7 22z"/>
+        <path fill="#1658BB" d="M3 2h4v20H3z"/><path fill="white" d="M10 2h4v7l-2-1.6L10 9z"/></>}
+  </svg>;
+}
+
 function MediaCard({
   item,
   action,
+  result = false,
+  compact = false,
 }: {
+  result?: boolean;
+  compact?: boolean;
   item: Favorite;
   action?: React.ReactNode;
 }) {
-  const href = !action && favoriteLink(item);
+  const href = !result && favoriteLink(item);
   const image = [
     item.coverUrl,
     item.imageUrl,
@@ -431,24 +563,26 @@ function MediaCard({
             .filter(Boolean)
             .join(' · ')}
         </small>
-        {item.previewUrl && mediaUrlForDisplay(item.previewUrl) && (
+        {!compact && item.previewUrl && mediaUrlForDisplay(item.previewUrl) && (
           <Preview limit={30} src={mediaUrlForDisplay(item.previewUrl)} />
-        )}
-        {href && (
-          <a
-            className="pill media-link"
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(event) => event.stopPropagation()}
-          >
-            {item.source === 'spotify'
-              ? 'Воспроизвести в Spotify'
-              : 'Открыть в ' + (sources[item.source] || item.source)}
-          </a>
         )}
       </div>
       {action}
+      {href && (
+        <a
+          className="pill media-link text-xs font-medium py-1.5 px-3 w-full justify-center"
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          onTouchStart={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <ServiceMark source={item.source} />
+          {['anilist', 'jikan', 'tmdb', 'soundcloud'].includes(item.source)
+            ? 'Открыть на ' : 'Открыть в '}
+          {sources[item.source] || item.source}
+        </a>
+      )}
     </div>
   );
 }
@@ -468,6 +602,8 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
     [hint, note] = useState(''),
     [failed, setFailed] = useState(false),
     [attempt, retry] = useState(0);
+  const isMusic = musicProviders.includes(source);
+  const link = isMusic ? trackLink(query) : undefined;
   const manual = manualTrack(source, query);
   const manualAdded = manual && items.some((f) => favoriteKey(f) === favoriteKey(manual));
   useEffect(() => {
@@ -486,7 +622,9 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
         list(
           Array.from(new Map(cards.map((f) => [favoriteKey(f), f])).values()),
         );
-        note(cards.length ? '' : 'Ничего не найдено');
+        note(cards.length ? '' : musicProviders.includes(source) && /^https?:\/\//i.test(query.trim())
+          ? 'Вставьте прямую ссылку на трек Spotify, YouTube или SoundCloud.'
+          : 'Ничего не найдено');
       } catch (error) {
         if (!alive) return;
         setFailed(true);
@@ -586,7 +724,7 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
           </div>
         </React.Fragment>
       ))}
-      <h2>Любимое медиа</h2>
+      <MediaHeading source={source} />
       <input autoComplete="off"
         type="hidden"
         name="mediaFavorites"
@@ -627,25 +765,38 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
       </div>
       <input autoComplete="off"
         aria-label="Поиск медиа"
-        placeholder={'Поиск в ' + sources[source]}
+        placeholder={isMusic ? 'Трек, исполнитель или ссылка' : 'Поиск в ' + sources[source]}
         value={query}
         onChange={(e) => search(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.preventDefault();
         }}
       />
+      {isMusic && <small>Поддерживаются ссылки Spotify, YouTube и SoundCloud.</small>}
       {hint && <small role="status">{hint}</small>}
       {failed && (
         <button type="button" className="pill" onClick={() => retry((n) => n + 1)}>
           Повторить поиск
         </button>
       )}
+      {link && failed && (
+        <LinkedTrack key={link.externalId}
+          item={{ source: link.source, title: '', externalId: link.externalId, externalUrl: link.externalUrl }}
+          added={items.some((item) => item.externalUrl === link.externalUrl)}
+          add={(f) => set({ ...chosen, mediaFavorites: [...items, f] })} />
+      )}
       {(results.length > 0 || manual) && (
         <div className="results">
           {results.map((f) => {
             const added = items.some((i) => favoriteKey(i) === favoriteKey(f));
+            if (link) return (
+              <LinkedTrack key={favoriteKey(f)} item={f} added={added}
+                add={(value) => set({ ...chosen, mediaFavorites: [...items, value] })} />
+            );
             return (
               <MediaCard
+                key={favoriteKey(f)}
+                result
                 item={f}
                 action={
                   <button
@@ -684,6 +835,7 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
         .filter((f) => mediaGroup(f.source) === mediaGroup(source))
         .map((f) => (
           <MediaCard
+            key={favoriteKey(f)}
             item={f}
             action={
               <button
@@ -737,16 +889,15 @@ function Details({ profile: p }: { profile: Profile }) {
       </dl>
       {!!p.mediaFavorites?.length && (
         <>
-          <h2>Любимое медиа</h2>
           {mediaGroups.map((group) => {
             const entries = p.mediaFavorites?.filter(
               (f) => mediaGroup(f.source) === group,
             );
             return entries?.length ? (
               <section className="fields" key={group.title}>
-                <b>{group.title}</b>
+                <MediaHeading source={group.providers[0]} />
                 {entries.map((f) => (
-                  <MediaCard item={f} />
+                  <MediaCard key={favoriteKey(f)} item={f} />
                 ))}
               </section>
             ) : null;
@@ -1952,6 +2103,49 @@ function ExpandPhoto({ url, alt }: { url: string; alt: string }) {
   );
 }
 
+function SlideInfo({ profile: p, index, count }: {
+  profile: Profile;
+  index: number;
+  count: number;
+}) {
+  const track = p.mediaFavorites?.find((item) => mediaGroup(item.source) === mediaGroup('spotify'));
+  const km = p.distanceKm ?? p.distance;
+  const place = [p.city, count > 1 && km != null && km !== ''
+    ? (typeof km === 'number' || /^\d+([.,]\d+)?$/.test(km) ? km + ' км' : km) : null]
+    .filter(Boolean).join(' · ');
+  const goal = p.relationshipGoal || p.searchPurpose;
+  const tags = interests(p.interests);
+  const facts = [
+    p.work, p.education, p.height && p.height + ' см', p.languages?.join(', '),
+    p.smoking && 'Курение · ' + p.smoking, p.alcohol && 'Алкоголь · ' + p.alcohol,
+  ].filter(Boolean);
+  let body: React.ReactNode = (
+    <>
+      <strong className="photo-name">{p.name}, {p.age}</strong>
+      {place && <span className="photo-place"><MapPin size={14} />{place}</span>}
+    </>
+  );
+  if (count >= 2 && index === 1 && (p.bio?.trim() || track)) {
+    body = <>
+      {p.bio && <p className="photo-bio">{p.bio}</p>}
+      {track && <MediaCard item={track} compact />}
+    </>;
+  } else if (count >= 2 && index === 2 && (tags.length || goal)) {
+    body = <>
+      {goal && <strong>{goal}</strong>}
+      <div className="photo-tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
+    </>;
+  } else if (count >= 2 && index >= 3 && facts.length) {
+    body = <div className="photo-tags">{facts.map((fact, i) => <span key={i}>{fact}</span>)}</div>;
+  }
+  return (
+    <div className="slide-info" onTouchStart={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}>
+      {body}
+    </div>
+  );
+}
+
 function Gallery({
   expandable = false,
   profile,
@@ -1979,13 +2173,14 @@ function Gallery({
   const photos = visiblePhotos(profile, age).filter(
     (p) => !failed.includes(p.url),
   );
+  const active = Math.max(0, Math.min(slide, photos.length - 1));
   return photos.length ? (
-    <div style={{ position: 'relative' }}>
+    <div className="gallery-frame">
       <div className="indicators">
         {photos.map((p, i) => (
           <i
             key={p.url + i}
-            className={i === Math.min(slide, photos.length - 1) ? 'lit' : ''}
+            className={i === active ? 'lit' : ''}
           />
         ))}
       </div>
@@ -2002,6 +2197,9 @@ function Gallery({
           scrollSnapType: 'x mandatory',
         }}
         onTouchStart={(e) => {
+          if (photos.length > 1) e.stopPropagation();
+        }}
+        onTouchEnd={(e) => {
           if (photos.length > 1) e.stopPropagation();
         }}
       >
@@ -2047,6 +2245,7 @@ function Gallery({
           );
         })}
       </div>
+      <SlideInfo profile={profile} index={active} count={photos.length} />
       {photos.length > 1 && (
         <>
           <button
@@ -2076,6 +2275,7 @@ function Gallery({
       }}
     >
       <div className="avatar-letter">{profile.name.slice(0, 1)}</div>
+      <SlideInfo profile={profile} index={0} count={0} />
     </div>
   );
 }
@@ -4301,7 +4501,27 @@ dialog.full-photo .expand-photo{top:calc(12px + env(safe-area-inset-top))}
 .media-row img{width:48px;height:56px;object-fit:contain;border-radius:12px}
 .media-row small{display:block;margin:4px 0}
 .media-row .pill{padding:7px}
-.app .media-row .media-link{display:inline-flex;max-width:100%;box-sizing:border-box;white-space:normal;text-decoration:none;color:var(--text);font-size:13px;margin-top:6px;border:1px solid var(--line);border-radius:14px;background:var(--panel2)}
+.app .media-heading{display:flex;align-items:center;gap:10px;line-height:1.2;margin:8px 0;font-weight:700}
+.app .media-heading svg{flex:none;color:var(--accent)}
+.app .media-heading small{font-weight:500;display:block;font-size:13px;margin-top:3px;color:var(--muted)}
+.app .media-row .media-link{grid-column:1/-1;display:flex;width:100%;max-width:100%;justify-content:center;align-items:center;gap:7px;box-sizing:border-box;white-space:normal;text-align:center;text-decoration:none;color:var(--text);font-size:12px;font-weight:500;line-height:18px;padding:6px 12px;min-height:32px;border:1px solid var(--line);border-radius:11px;background:var(--panel2);pointer-events:auto}
+.app .media-link svg{flex:none}
+.app .media-link:hover{border-color:var(--accent)}
+.app .media-link:active{opacity:.76}
+.app .gallery-frame{position:relative;isolation:isolate;overflow:hidden}
+.app .gallery-frame .slide-arrow{z-index:3}
+.app .gallery-frame .glass-cover{z-index:2}
+.app .slide-info{position:absolute;inset:auto 0 0;display:grid;grid-template-columns:minmax(0,1fr);gap:7px;padding:52px 16px 14px;pointer-events:none;color:white;background:linear-gradient(transparent,rgba(6,7,17,.75) 40%,rgba(6,7,17,.94));font-size:14px;line-height:1.35;overflow-wrap:anywhere;text-shadow:0 1px 5px #0008}
+.app .slide-info .photo-name{font-size:clamp(22px,6vw,32px);line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app .photo-place{display:flex;align-items:center;gap:5px}
+.app .slide-info .photo-bio{margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-line}
+.app .photo-tags{display:flex;flex-wrap:wrap;gap:5px;max-height:140px;overflow:auto;pointer-events:auto;scrollbar-width:thin;scrollbar-color:#ffffff60 transparent}
+.app .photo-tags span{padding:5px 9px;border:1px solid #ffffff36;background:#121324aa;border-radius:15px;font-size:12px}
+.app .slide-info .media-row{--text:#fff;--line:#ffffff30;--muted:#d6d6e5;--panel2:#ffffff12;color:white;background:#101222c9;grid-template-columns:36px minmax(0,1fr);gap:6px 10px;padding:8px;border-radius:15px;text-shadow:none}
+.app .slide-info .media-row img{width:36px;height:36px;border-radius:8px}
+.app .slide-info .media-row :is(b,small){display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;margin:0}
+.app .portrait .primary-btn.edit-portrait{width:100%;border-radius:0;margin:0}
+.app .profile-art{position:relative}
 .chat-row{position:relative;padding:14px 0;border-bottom:1px solid var(--line);text-align:left;min-width:0}
 .chat-row .identity{width:100%;justify-content:start;gap:12px}
 .chat-row .identity span{width:49px;height:49px}
@@ -4766,33 +4986,10 @@ body:has(.chat-mode){overflow:hidden}
             ) : tab === 'account' && me ? (
               <section className="account">
                 <article className="portrait">
-                  <Gallery expandable profile={me} age={me.age} policy={photoPolicy} />
-                  <div className="caption">
-                    <h1>
-                      <MyAvatar profile={me} policy={photoPolicy} /> {me.name},{' '}
-                      <span>{me.age}</span>
-                    </h1>
-                    {me.city && (
-                      <div>
-                        <MapPin size={16} /> {me.city}
-                      </div>
-                    )}
-                    <div className="badges flex flex-wrap">
-                      {interests(me.interests)
-                        .slice(0, 6)
-                        .map((t) => (
-                          <span key={t}>{t}</span>
-                        ))}
-                    </div>
-                    <button
-                      type="button"
-                      className="primary-btn"
-                      onClick={() => editProfile(me)}
-                    >
-                      <Pencil size={17} />
-                      Редактировать анкету
-                    </button>
-                  </div>
+                  <Gallery key={me.userId} expandable profile={me} age={me.age} policy={photoPolicy} />
+                  <button type="button" className="primary-btn edit-portrait" onClick={() => editProfile(me)}>
+                    <Pencil size={17} /> Редактировать анкету
+                  </button>
                 </article>
                 <section className="panel">
                   {me.bio && <p className="bio">{me.bio}</p>}
@@ -5897,33 +6094,19 @@ function ProfileBody({
           if (!(e.target as HTMLElement).closest('button')) open?.();
         }}
       >
-        <Gallery expandable={!open} policy={policy} profile={current} age={viewerAge} />
+        <Gallery key={current.userId} expandable={!open} policy={policy} profile={current} age={viewerAge} />
       </div>
       <div
         className="profile-info"
         onClick={(e) => {
-          if (!(e.target as Element).closest('button')) open?.();
+          if (!(e.target as Element).closest('button,a')) open?.();
         }}
       >
-        <div className="name-line flex flex-wrap">
-          <div>
-            <h2>
-              {open ? (
-                <button type="button" className="profile-link" onClick={open}>
-                  {current.name}, {current.age}
-                </button>
-              ) : (
-                <>
-                  {current.name}, {current.age}
-                </>
-              )}
-            </h2>
-            <div className="location">
-              <MapPin size={13} />
-              {current.city}
-            </div>
-          </div>
-        </div>
+        {open && (
+          <button type="button" className="pill" onClick={open}>
+            Открыть анкету
+          </button>
+        )}
         {!open && (
           <>
             {current.bio && (
