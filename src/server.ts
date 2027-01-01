@@ -12,6 +12,7 @@ import Tesseract from 'tesseract.js';
 import { processAndUploadUserPhoto, uploadMediaToR2 } from './services/imageStorage.js';
 
 const app = express();
+app.use(cors({ origin: true, credentials: true }));
 const PORT = 3001;
 const JWT_SECRET = process.env.JWT_SECRET || 'vibe_dev_secret';
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';

@@ -39,6 +39,20 @@ import {
   Sparkles,
   MapPin,
 } from 'lucide-react';
+const API_ORIGIN = window.location.hostname.includes('workers.dev')
+  ? 'https://vibe-app-mr4q.onrender.com'
+  : '';
+
+if (API_ORIGIN && !(window as any).__apiPatched) {
+  (window as any).__apiPatched = true;
+  const origFetch = window.fetch.bind(window);
+  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    if (typeof input === 'string' && input.startsWith('/api/')) {
+      return origFetch(`${API_ORIGIN}${input}`, init);
+    }
+    return origFetch(input, init);
+  };
+}
 type Profile = Extra & {
   userId: number;
   name: string;
