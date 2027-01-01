@@ -1060,7 +1060,7 @@ function BioEditor({ initial, token, run }: { initial: string; token: string; ru
         finish(task);
         return;
       }
-      const mic = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+      const mic = new MediaRecorder(stream);
       recording.current = mic;
       const chunks: Blob[] = [];
       mic.ondataavailable = ({ data }) => { if (data.size) chunks.push(data); };
@@ -1073,7 +1073,7 @@ function BioEditor({ initial, token, run }: { initial: string; token: string; ru
         try {
           if (!chunks.length) throw new Error('Запись пустая. Запишите ответ ещё раз.');
           const form = new FormData();
-          form.append('audio', new Blob(chunks, { type: 'audio/webm' }), 'answer.webm');
+          form.append('audio', new Blob(chunks, { type: mic.mimeType || 'audio/webm' }), 'answer.webm');
           const response = await request<unknown>('/api/ai/bio/transcribe', token, form, task.signal);
           if (task.signal.aborted) return;
           const text = aiText(aiPayload(response), ['text', 'transcript', 'transcription']);
@@ -1123,7 +1123,7 @@ function BioEditor({ initial, token, run }: { initial: string; token: string; ru
         value={bio} onChange={(e) => setBio(e.target.value)} />
       <dialog ref={dialog} className="ai-dialog" aria-labelledby="ai-title"
         onClose={() => { cancel(); setPhase('idle'); }}>
-        <div className="ai-stack">
+        <div className="ai-stack" style={{ paddingTop: '24px' }}>
           <div className="ai-line">
             <h2 id="ai-title"><Sparkles size={20} /> О себе с ИИ</h2>
             <button type="button" aria-label="Закрыть" className="pill ai-mic"
@@ -3970,7 +3970,7 @@ export default function App() {
     setCounts((c) => ({ ...c, likes: Math.max(0, c.likes - 1) }));
     setNotice(
       result?.isMatch
-        ? 'Взаимная симпатия! Теперь можно написать в «Чатах».'
+        ? 'Взаимная симпатия! Теперь можно общаться в «Чатах».'
         : positive
           ? 'Лайк отправлен.'
           : 'Симпатия отклонена.',
@@ -4401,7 +4401,7 @@ export default function App() {
       }
       setFeed((old) => old.filter((p) => p.userId !== current.userId));
       if (result.isMatch)
-        setNotice('Взаимная симпатия! Теперь можно написать в «Чатах».');
+        setNotice('Взаимная симпатия! Теперь можно общаться в «Чатах».');
       await syncAfterSwipe();
     });
   }
