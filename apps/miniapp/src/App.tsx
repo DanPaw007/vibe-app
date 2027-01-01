@@ -43,16 +43,16 @@ const API_ORIGIN = window.location.hostname.includes('workers.dev')
   ? 'https://vibe-app-mr4q.onrender.com'
   : '';
 
-if (API_ORIGIN && !(window as any).__apiPatched) {
-  (window as any).__apiPatched = true;
-  const origFetch = window.fetch.bind(window);
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-    if (typeof input === 'string' && input.startsWith('/api/')) {
-      return origFetch(`${API_ORIGIN}${input}`, init);
-    }
-    return origFetch(input, init);
-  };
-}
+  if (API_ORIGIN && !(window as any).__apiPatched) {
+    (window as any).__apiPatched = true;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+      if (typeof input === 'string' && input.startsWith('/api/')) {
+        return origFetch(`${API_ORIGIN}${input}`, init);
+      }
+      return origFetch(input, init);
+    };
+  }
 type Profile = Extra & {
   userId: number;
   name: string;
@@ -95,6 +95,7 @@ type Favorite = {
   thumbnail?: string;
   id?: EventId;
   externalId?: EventId;
+  externalUrl?: string;
   title: string;
   name?: string;
   subtitle?: string;
@@ -221,6 +222,168 @@ function Preview({ src, limit }: { src: string; limit?: number }) {
     </>
   );
 }
+function mediaLink(value?: string): string | undefined {
+  if (!value) return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:') url.protocol = 'https:';
+    if (url.protocol === 'https:') return url.href;
+  } catch {
+    return;
+  }
+}
+
+function favoriteLink(item: Favorite) {
+  const direct = mediaLink(item.externalUrl);
+  if (direct) return direct;
+  const title = encodeURIComponent(item.title || item.name || '');
+  const song = encodeURIComponent(
+    [item.artist || item.subtitle, item.title || item.name].filter(Boolean).join(' '),
+  );
+  switch (item.source) {
+    case 'spotify': return 'https://open.spotify.com/search/' + song;
+    case 'youtube_music': return 'https://music.youtube.com/search?q=' + song;
+    case 'apple_music': return 'https://music.apple.com/us/search?term=' + song;
+    case 'tmdb': return 'https://www.themoviedb.org/search?query=' + title;
+    case 'anilist': return 'https://anilist.co/search/anime?search=' + title;
+    case 'jikan': return 'https://myanimelist.net/anime.php?q=' + title;
+    case 'google_books': return 'https://books.google.com/books?q=' + title;
+    case 'open_library': return 'https://openlibrary.org/search?q=' + title;
+  }
+}
+
+async function searchFavorites(
+  source: string,
+  query: string,
+  signal: AbortSignal,
+): Promise<Favorite[]> {
+  const q = encodeURIComponent(query.trim());
+  async function get<T>(url: string, init?: RequestInit): Promise<T> {
+    const response = await fetch(url, { ...init, signal, credentials: 'omit' });
+    if (!response.ok) throw new Error(String(response.status));
+    return response.json();
+  }
+
+  let items: Favorite[];
+  switch (source) {
+    case 'spotify':
+    case 'youtube_music':
+    case 'apple_music':
+    case 'tmdb': {
+      const movie = source === 'tmdb';
+      const params = movie ? 'media=movie' : 'entity=song';
+      const data = await get<{ results: {
+        trackId: number;
+        trackName: string;
+        artistName?: string;
+        artworkUrl100?: string;
+        previewUrl?: string;
+        trackViewUrl?: string;
+      }[] }>(`https://itunes.apple.com/search?term=${q}&${params}&limit=6`);
+      items = data.results.map((t) => ({
+        source,
+        externalId: String(t.trackId),
+        title: t.trackName,
+        subtitle: t.artistName,
+        coverUrl: mediaLink(t.artworkUrl100),
+        previewUrl: movie ? undefined : mediaLink(t.previewUrl),
+        externalUrl: source === 'apple_music' ? mediaLink(t.trackViewUrl) : undefined,
+      }));
+      break;
+    }
+    case 'jikan': {
+      const data = await get<{ data: {
+        mal_id: number;
+        title: string;
+        url: string;
+        images?: { jpg?: { image_url?: string } };
+      }[] }>(`https://api.jikan.moe/v4/anime?q=${q}&limit=6`);
+      items = data.data.map((m) => ({
+        source,
+        externalId: String(m.mal_id),
+        title: m.title,
+        coverUrl: mediaLink(m.images?.jpg?.image_url),
+        externalUrl: m.url,
+      }));
+      break;
+    }
+    case 'anilist': {
+      const result = await get<{
+        errors?: unknown[];
+        data?: { Page: { media: {
+          id: number;
+          title: { romaji: string; english?: string | null };
+          coverImage?: { medium?: string };
+        }[] } };
+      }>('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: `query ($search: String!) {
+            Page(perPage: 6) {
+              media(search: $search, type: ANIME) {
+                id title { romaji english } coverImage { medium }
+              }
+            }
+          }`,
+          variables: { search: query.trim() },
+        }),
+      });
+      if (result.errors?.length || !result.data) throw new Error('AniList');
+      items = result.data.Page.media.map((m) => ({
+        source,
+        externalId: String(m.id),
+        title: m.title.english || m.title.romaji,
+        coverUrl: mediaLink(m.coverImage?.medium),
+        externalUrl: `https://anilist.co/anime/${m.id}`,
+      }));
+      break;
+    }
+    case 'google_books': {
+      const data = await get<{ items?: {
+        id: string;
+        volumeInfo?: {
+          title: string;
+          authors?: string[];
+          imageLinks?: { thumbnail?: string };
+          infoLink?: string;
+        };
+      }[] }>(`https://www.googleapis.com/books/v1/volumes?q=${q}&maxResults=6`);
+      items = (data.items ?? []).map((b) => ({
+        source,
+        externalId: b.id,
+        title: b.volumeInfo?.title || '',
+        subtitle: b.volumeInfo?.authors?.join(', '),
+        coverUrl: mediaLink(b.volumeInfo?.imageLinks?.thumbnail),
+        externalUrl: b.volumeInfo?.infoLink,
+      }));
+      break;
+    }
+    case 'open_library': {
+      const data = await get<{ docs: {
+        key: string;
+        title: string;
+        author_name?: string[];
+        cover_i?: number;
+      }[] }>(`https://openlibrary.org/search.json?q=${q}&limit=6`);
+      items = data.docs.map((b) => ({
+        source,
+        externalId: b.key,
+        title: b.title,
+        subtitle: b.author_name?.join(', '),
+        coverUrl: b.cover_i
+          ? `https://covers.openlibrary.org/b/id/${b.cover_i}-M.jpg`
+          : undefined,
+        externalUrl: `https://openlibrary.org${b.key}`,
+      }));
+      break;
+    }
+    default: return [];
+  }
+  return items.filter((item) => item.title?.trim()).slice(0, 6)
+    .map((item) => ({ ...item, externalUrl: favoriteLink(item) }));
+}
+
 function MediaCard({
   item,
   action,
@@ -228,6 +391,7 @@ function MediaCard({
   item: Favorite;
   action?: React.ReactNode;
 }) {
+  const href = !action && favoriteLink(item);
   const image = [
     item.coverUrl,
     item.imageUrl,
@@ -261,18 +425,25 @@ function MediaCard({
         {item.previewUrl && mediaUrlForDisplay(item.previewUrl) && (
           <Preview limit={30} src={mediaUrlForDisplay(item.previewUrl)} />
         )}
+        {href && (
+          <a
+            className="pill media-link"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {item.source === 'spotify'
+              ? 'Воспроизвести в Spotify'
+              : 'Открыть в ' + (sources[item.source] || item.source)}
+          </a>
+        )}
       </div>
       {action}
     </div>
   );
 }
-function ExtendedFields({
-  initial,
-  token,
-}: {
-  initial: Profile | null;
-  token: string;
-}) {
+function ExtendedFields({ initial }: { initial: Profile | null }) {
   const [chosen, set] = useState<Extra>(() => ({
     ...initial,
     height:
@@ -285,44 +456,38 @@ function ExtendedFields({
   const [source, pick] = useState('spotify'),
     [query, search] = useState(''),
     [results, list] = useState<Favorite[]>([]),
-    [hint, note] = useState('');
+    [hint, note] = useState(''),
+    [failed, setFailed] = useState(false),
+    [attempt, retry] = useState(0);
   useEffect(() => {
     let alive = true;
     const controller = new AbortController();
+    setFailed(false);
     list([]);
     note('');
     if (!query.trim()) return;
-    note('Ищем…');
+    note('Поиск...');
     const timer = setTimeout(async () => {
+      const timeout = setTimeout(() => controller.abort(), 12000);
       try {
-        const data = await request<
-          Favorite[] | { results?: Favorite[]; items?: Favorite[] }
-        >(
-          '/media/search?' + new URLSearchParams({ source, q: query.trim() }),
-          token,
-          undefined,
-          controller.signal,
-        );
+        const cards = await searchFavorites(source, query, controller.signal);
         if (!alive) return;
-        const found = Array.isArray(data)
-          ? data
-          : (data.results ?? data.items ?? []);
-        const cards = found
-          .filter((f) => f && (f.title || f.name))
-          .map((f) => ({
-            ...f,
-            title: f.title || f.name!,
-            source,
-          }));
         list(
           Array.from(new Map(cards.map((f) => [favoriteKey(f), f])).values()),
         );
         note(cards.length ? '' : 'Ничего не найдено');
-      } catch {
-        if (alive)
-          note(
-            'Не удалось выполнить поиск. Попробуйте другой запрос или источник.',
-          );
+      } catch (error) {
+        if (!alive) return;
+        setFailed(true);
+        note(
+          controller.signal.aborted
+            ? 'Сервис не ответил вовремя. Повторите поиск.'
+            : error instanceof Error && error.message === '429'
+              ? 'Слишком много запросов. Повторите поиск чуть позже.'
+              : 'Поиск недоступен. Проверьте соединение или выберите другой источник.',
+        );
+      } finally {
+        clearTimeout(timeout);
       }
     }, 220);
     return () => {
@@ -330,7 +495,7 @@ function ExtendedFields({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [query, source, token]);
+  }, [query, source, attempt]);
   return (
     <>
       <label>
@@ -459,6 +624,11 @@ function ExtendedFields({
         }}
       />
       {hint && <small role="status">{hint}</small>}
+      {failed && (
+        <button type="button" className="pill" onClick={() => retry((n) => n + 1)}>
+          Повторить поиск
+        </button>
+      )}
       {!!results.length && (
         <div className="results">
           {results.map((f) => {
@@ -4107,6 +4277,7 @@ dialog.full-photo .expand-photo{top:calc(12px + env(safe-area-inset-top))}
 .media-row img{width:48px;height:56px;object-fit:contain;border-radius:12px}
 .media-row small{display:block;margin:4px 0}
 .media-row .pill{padding:7px}
+.app .media-row .media-link{display:inline-flex;max-width:100%;box-sizing:border-box;white-space:normal;text-decoration:none;color:var(--text);font-size:13px;margin-top:6px;border:1px solid var(--line);border-radius:14px;background:var(--panel2)}
 .chat-row{position:relative;padding:14px 0;border-bottom:1px solid var(--line);text-align:left;min-width:0}
 .chat-row .identity{width:100%;justify-content:start;gap:12px}
 .chat-row .identity span{width:49px;height:49px}
@@ -4777,7 +4948,7 @@ body:has(.chat-mode){overflow:hidden}
                     </button>
                   ))}
                 </div>
-                <ExtendedFields initial={me} token={token} />
+                <ExtendedFields initial={me} />
                 <b>Фотографии</b>
 
                 <div style={{ display: 'flex', gap: 8, overflowX: 'auto' }}>
