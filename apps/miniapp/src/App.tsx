@@ -780,7 +780,7 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
         </button>
       )}
       {link && failed && (
-        <LinkedTrack key={link.externalId}
+        <LinkedTrack
           item={{ source: link.source, title: '', externalId: link.externalId, externalUrl: link.externalUrl }}
           added={items.some((item) => item.externalUrl === link.externalUrl)}
           add={(f) => set({ ...chosen, mediaFavorites: [...items, f] })} />
@@ -790,12 +790,11 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
           {results.map((f) => {
             const added = items.some((i) => favoriteKey(i) === favoriteKey(f));
             if (link) return (
-              <LinkedTrack key={favoriteKey(f)} item={f} added={added}
+              <LinkedTrack  item={f} added={added}
                 add={(value) => set({ ...chosen, mediaFavorites: [...items, value] })} />
             );
             return (
               <MediaCard
-                key={favoriteKey(f)}
                 result
                 item={f}
                 action={
@@ -835,7 +834,6 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
         .filter((f) => mediaGroup(f.source) === mediaGroup(source))
         .map((f) => (
           <MediaCard
-            key={favoriteKey(f)}
             item={f}
             action={
               <button
@@ -897,7 +895,7 @@ function Details({ profile: p }: { profile: Profile }) {
               <section className="fields" key={group.title}>
                 <MediaHeading source={group.providers[0]} />
                 {entries.map((f) => (
-                  <MediaCard key={favoriteKey(f)} item={f} />
+                  <MediaCard item={f} />
                 ))}
               </section>
             ) : null;
@@ -4986,7 +4984,7 @@ body:has(.chat-mode){overflow:hidden}
             ) : tab === 'account' && me ? (
               <section className="account">
                 <article className="portrait">
-                  <Gallery key={me.userId} expandable profile={me} age={me.age} policy={photoPolicy} />
+                  <Gallery expandable profile={me} age={me.age} policy={photoPolicy} />
                   <button type="button" className="primary-btn edit-portrait" onClick={() => editProfile(me)}>
                     <Pencil size={17} /> Редактировать анкету
                   </button>
@@ -6094,7 +6092,7 @@ function ProfileBody({
           if (!(e.target as HTMLElement).closest('button')) open?.();
         }}
       >
-        <Gallery key={current.userId} expandable={!open} policy={policy} profile={current} age={viewerAge} />
+        <Gallery expandable={!open} policy={policy} profile={current} age={viewerAge} />
       </div>
       <div
         className="profile-info"
