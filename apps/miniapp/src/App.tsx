@@ -75,8 +75,9 @@ const sources: Record<string, string> = {
   google_books: 'Google Books',
   open_library: 'Open Library',
 };
+const musicProviders = ['spotify', 'apple_music', 'youtube_music'];
 const mediaGroups = [
-  { title: 'Музыка', providers: ['spotify', 'apple_music', 'youtube_music'] },
+  { title: 'Музыка', providers: musicProviders },
   { title: 'Фильмы и сериалы', providers: ['tmdb'] },
   { title: 'Аниме', providers: ['anilist', 'jikan'] },
   { title: 'Книги', providers: ['google_books', 'open_library'] },
@@ -243,7 +244,7 @@ function favoriteLink(item: Favorite) {
   switch (item.source) {
     case 'spotify': return 'https://open.spotify.com/search/' + song;
     case 'youtube_music': return 'https://music.youtube.com/search?q=' + song;
-    case 'apple_music': return 'https://music.apple.com/us/search?term=' + song;
+    case 'apple_music': return 'https://music.apple.com/ru/search?term=' + song;
     case 'tmdb': return 'https://www.themoviedb.org/search?query=' + title;
     case 'anilist': return 'https://anilist.co/search/anime?search=' + title;
     case 'jikan': return 'https://myanimelist.net/anime.php?q=' + title;
@@ -252,12 +253,20 @@ function favoriteLink(item: Favorite) {
   }
 }
 
+function manualTrack(source: string, query: string): Favorite | null {
+  const title = query.trim();
+  if (!title || !musicProviders.includes(source)) return null;
+  const item = { source, title, externalId: 'manual:' + title.toLowerCase() };
+  return { ...item, externalUrl: favoriteLink(item) };
+}
+
 async function searchFavorites(
   source: string,
   query: string,
   signal: AbortSignal,
 ): Promise<Favorite[]> {
   const q = encodeURIComponent(query.trim());
+  const limit = musicProviders.includes(source) ? 15 : 6;
   async function get<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await fetch(url, { ...init, signal, credentials: 'omit' });
     if (!response.ok) throw new Error(String(response.status));
@@ -279,7 +288,7 @@ async function searchFavorites(
         artworkUrl100?: string;
         previewUrl?: string;
         trackViewUrl?: string;
-      }[] }>(`https://itunes.apple.com/search?term=${q}&${params}&limit=6`);
+      }[] }>(`https://itunes.apple.com/search?term=${q}&${params}&limit=${limit}${movie ? '' : '&country=RU'}`);
       items = data.results.map((t) => ({
         source,
         externalId: String(t.trackId),
@@ -380,7 +389,7 @@ async function searchFavorites(
     }
     default: return [];
   }
-  return items.filter((item) => item.title?.trim()).slice(0, 6)
+  return items.filter((item) => item.title?.trim()).slice(0, limit)
     .map((item) => ({ ...item, externalUrl: favoriteLink(item) }));
 }
 
@@ -459,6 +468,8 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
     [hint, note] = useState(''),
     [failed, setFailed] = useState(false),
     [attempt, retry] = useState(0);
+  const manual = manualTrack(source, query);
+  const manualAdded = manual && items.some((f) => favoriteKey(f) === favoriteKey(manual));
   useEffect(() => {
     let alive = true;
     const controller = new AbortController();
@@ -629,7 +640,7 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
           Повторить поиск
         </button>
       )}
-      {!!results.length && (
+      {(results.length > 0 || manual) && (
         <div className="results">
           {results.map((f) => {
             const added = items.some((i) => favoriteKey(i) === favoriteKey(f));
@@ -654,6 +665,19 @@ function ExtendedFields({ initial }: { initial: Profile | null }) {
               />
             );
           })}
+          {manual && (
+            <button
+              type="button"
+              className="pill"
+              style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+              disabled={!!manualAdded}
+              onClick={() => set({ ...chosen, mediaFavorites: [...items, manual] })}
+            >
+              {manualAdded
+                ? `«${manual.title}» уже добавлено`
+                : `Добавить «${manual.title}» вручную`}
+            </button>
+          )}
         </div>
       )}
       {items
